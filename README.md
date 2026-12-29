@@ -102,6 +102,8 @@ The goal is not simply to add more features. The goal is to make everyday busine
 ## Screenshots
 
 ![SD Dynamics ERP dashboard](_system/docs/screenshots/dashboard.png)
+![SD Dynamics ERP Accounting and HRMS](_system/docs/screenshots/accounting-hrms.png)
+
 
 ## Latest release
 
@@ -248,7 +250,10 @@ SD Dynamics ERP is distributed under the [MIT License](LICENSE.txt).
 
 Originally inspired by [Free GST Billing Software](https://github.com/IamRamgarhia/Free-GST-Billing-Software) by **IamRamgarhia**, and extensively re-engineered into a full-suite local ERP with double-entry Accounting, Work Orders, Purchase Orders, 3-way matching, GSTR-2B reconciliation, Letters & BDV Reports, and HRMS/Payroll.
 
----
+<p>Credits &amp; Lineage</p>
+
+<p>Originally inspired by <a href="https://github.com">Free GST Billing Software</a> by IamRamgarhia, and extensively re-engineered into a full-suite local ERP with double-entry Accounting, Work Orders, Purchase Orders, 3-way matching, GSTR-2B reconciliation, and HRMS/Payroll.</p>
+
 
 <div align="center">
 
