@@ -5,13 +5,14 @@ real businesses. Reports are taken seriously.
 
 ## Supported versions
 
-This is a single-maintainer project that ships as a downloadable ZIP.
+This is a single-maintainer project that ships as a Windows installer
+(`.exe`) and downloadable update ZIP.
 Only the **latest release** receives security fixes — there are no
 maintained back-branches, and fixes are not backported.
 
 | Version | Supported |
 | ------- | --------- |
-| Latest release ([see Releases](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest)) | ✅ |
+| Latest release ([see Releases](https://github.com/veeranki97/sd-dynamics-erp/releases/latest)) | ✅ |
 | Anything older | ❌ — please update first |
 
 If you are reporting against an older build, please confirm it still
@@ -22,14 +23,16 @@ button, or a manual ZIP download.
 
 **Do not open a public issue for a security problem.**
 
-Two private options:
+Two options:
 
 1. **GitHub private reporting** (preferred) — the
-   [Report a vulnerability](https://github.com/veeranki97/SD-Dynamics-V.10/security/advisories/new)
+   [Report a vulnerability](https://github.com/veeranki97/sd-dynamics-erp/security/advisories/new)
    button on the Security tab. Keeps everything in one thread and lets us
    credit you on the published advisory.
-2. **Email** — 
-, with `SECURITY` in the subject.
+2. **Public note** (if you cannot access private advisories) — open a
+   minimal issue asking for a private contact **without posting exploit
+   details or sensitive data**. A dedicated security email will be listed
+   here once published.
 
 Please include:
 
@@ -98,7 +101,7 @@ advisory, unless you would rather stay anonymous.
 ## For users
 
 - Download **only** from
-  [this repository's Releases page](https://github.com/veeranki97/SD-Dynamics-V.10/releases).
+  [this repository's Releases page](https://github.com/veeranki97/sd-dynamics-erp/releases).
   Copies hosted anywhere else are not published by us and have not been
   checked.
 - Keep automatic backups on — the updater writes one to

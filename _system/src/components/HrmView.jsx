@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { toast } from './Toast';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { INDIAN_STATES, numberToWords } from '../utils';
-import { apiFetch } from '../store';
+import { apiFetch, getProfile } from '../store';
+import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
 
 const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -111,6 +112,8 @@ export default function HrmView() {
   const [leaveForm, setLeaveForm] = useState(null);
   const [statSiteId, setStatSiteId] = useState('');
   const [siteEdit, setSiteEdit] = useState(null);
+  const [attSearch, setAttSearch] = useState('');
+  const [attSiteId, setAttSiteId] = useState('');
 
   const applyMinWageFromMaster = useCallback((nextForm) => {
     const state = (nextForm.state || '').trim();
@@ -290,6 +293,197 @@ export default function HrmView() {
       const p = code === 'P' || code === 'W' || code === 'PL' ? daysInMonth : code === 'H' ? daysInMonth * 0.5 : 0;
       return { ...r, days, payableDays: p };
     }));
+  };
+
+  const fillColumn = (dayNum) => {
+    const k = 'D' + dayNum;
+    setAttRows((prev) => {
+      const first = String(prev[0]?.days?.[k] || '').toUpperCase();
+      const nextCode = first === 'W' ? 'P' : 'W';
+      return prev.map((r) => {
+        const days = { ...r.days, [k]: nextCode };
+        let p = 0;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const v = days['D' + d] || '';
+          if (v === 'P' || v === 'W' || v === 'PL') p += 1;
+          else if (v === 'H') p += 0.5;
+        }
+        return { ...r, days, payableDays: p };
+      });
+    });
+  };
+
+  const cycleDay = (empId, dayKey, currentVal) => {
+    const order = ['P', 'A', 'H', 'W', 'PL', ''];
+    const idx = order.indexOf(String(currentVal || '').toUpperCase());
+    setDay(empId, dayKey, order[(idx + 1) % order.length]);
+  };
+
+  const dayStyle = (val) => {
+    const v = String(val || '').toUpperCase();
+    if (v === 'P') return { bg: '#dcfce7', fg: '#166534', bd: '#86efac' };
+    if (v === 'A') return { bg: '#fee2e2', fg: '#991b1b', bd: '#fca5a5' };
+    if (v === 'H') return { bg: '#fef3c7', fg: '#92400e', bd: '#fcd34d' };
+    if (v === 'W') return { bg: '#f1f5f9', fg: '#475569', bd: '#cbd5e1' };
+    if (v === 'PL') return { bg: '#dbeafe', fg: '#1e40af', bd: '#93c5fd' };
+    return { bg: 'var(--surface, #fff)', fg: 'var(--text, #0f172a)', bd: 'var(--border, #cbd5e1)' };
+  };
+
+  const downloadClraPdf = async (reg) => {
+    try {
+      const { jsPDF } = await import('jspdf');
+      const ps = getPrintSettings();
+      const prof = await getProfile().catch(() => ({}));
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+      const pageW = 297;
+      const mx = 12;
+      const usableW = pageW - mx * 2;
+      const safe = (s) => String(s ?? '')
+        .replace(/₹/g, 'Rs. ')
+        .replace(/[\u2013\u2014\u2212]/g, '-')
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/[\u201c\u201d]/g, '"')
+        .replace(/[^\x09\x0a\x0d\x20-\x7e]/g, ' ');
+
+      const selSite = statSiteId ? (config.sites || []).find((s) => s.id === statSiteId) : null;
+      const hdr = {
+        contractor: selSite?.contractorNameAddress || config.contractorNameAddress || prof?.businessName || '—',
+        nature: selSite?.natureLocationOfWork || config.natureLocationOfWork || '—',
+        estab: selSite?.contractEstablishmentNameAddress || config.contractEstablishmentNameAddress || '—',
+        principal: selSite?.principalEmployerNameAddress || config.principalEmployerNameAddress || '—',
+      };
+
+      let y = drawUniversalDocHeader(doc, {
+        profile: prof,
+        title: reg.title.toUpperCase(),
+        subtitle: `Period: ${MONTH_NAMES[month - 1]} ${year}${selSite ? ` · Site: ${selSite.name}` : ' · All Sites'}`,
+        pageW,
+        marginX: mx,
+        accentRgb: [30, 58, 138],
+        centered: false,
+      });
+
+      // Statutory Header 2x2 Box
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.25);
+      doc.setFillColor(248, 250, 252);
+      doc.rect(mx, y, usableW, 18, 'FD');
+      doc.line(mx + usableW / 2, y, mx + usableW / 2, y + 18);
+      doc.line(mx, y + 9, mx + usableW, y + 9);
+      const cell = (label, val, x, cy) => {
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(71, 85, 105);
+        doc.text(label, x, cy + 3.2);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(7.4); doc.setTextColor(17, 24, 39);
+        doc.text(doc.splitTextToSize(safe(val), usableW / 2 - 5)[0] || '—', x, cy + 7.2);
+      };
+      cell('NAME & ADDRESS OF CONTRACTOR', hdr.contractor, mx + 2.5, y);
+      cell('NATURE & LOCATION OF WORK', hdr.nature, mx + usableW / 2 + 2.5, y);
+      cell('ESTABLISHMENT WHERE CONTRACT WORK IS CARRIED ON', hdr.estab, mx + 2.5, y + 9);
+      cell('NAME & ADDRESS OF PRINCIPAL EMPLOYER', hdr.principal, mx + usableW / 2 + 2.5, y + 9);
+      y += 22;
+
+      const empFiltered = employees.filter((e) => !e.deleted && e.isActive !== false && (!selSite || e.siteId === selSite.id || e.site === selSite.name));
+      const payRows = (payroll?.rows || []).filter((r) => !selSite || empFiltered.some((e) => e.id === r.empId));
+      const attFiltered = attRows.filter((r) => !selSite || empFiltered.some((e) => e.id === r.empId));
+
+      let cols = [];
+      let bodyRows = [];
+      if (reg.path === 'form-t') {
+        cols = [
+          { h: 'Sl', w: 10 }, { h: 'Emp Code', w: 22 }, { h: 'Name of Workman', w: 54 },
+          { h: 'Designation', w: 38 }, { h: 'Present (P)', w: 24 }, { h: 'Absent (A)', w: 24 },
+          { h: 'Half (H)', w: 20 }, { h: 'W.Off (W)', w: 22 }, { h: 'PL', w: 16 },
+          { h: 'Pay Days', w: 22 }, { h: 'OT Hrs', w: usableW - 252 },
+        ];
+        bodyRows = empFiltered.map((e, i) => {
+          const ar = attFiltered.find((a) => a.empId === e.id);
+          const counts = { P: 0, A: 0, H: 0, W: 0, PL: 0 };
+          for (let d = 1; d <= daysInMonth; d++) {
+            const v = String(ar?.days?.['D' + d] || '').toUpperCase();
+            if (counts[v] != null) counts[v]++;
+          }
+          return [i + 1, e.employeeCode || '—', e.name, e.designation || '—', counts.P, counts.A, counts.H, counts.W, counts.PL, ar?.payableDays ?? 0, ar?.otHours ?? 0];
+        });
+      } else if (reg.path === 'form-xvii') {
+        cols = [
+          { h: 'Sl', w: 10 }, { h: 'Emp Code', w: 22 }, { h: 'Name of Workman', w: 52 },
+          { h: 'Designation', w: 32 }, { h: 'Days', w: 16 }, { h: 'Basic+DA', w: 24 },
+          { h: 'HRA/Allow', w: 24 }, { h: 'Gross', w: 24 }, { h: 'PF', w: 20 },
+          { h: 'ESI', w: 18 }, { h: 'PT/Ded', w: 18 }, { h: 'Net Pay', w: usableW - 260 },
+        ];
+        bodyRows = (payRows.length ? payRows : empFiltered.map((e) => ({ empName: e.name, employeeCode: e.employeeCode, designation: e.designation, payableDays: 0, basic: e.basic, da: e.da, hra: e.hra, allowances: e.allowances, gross: 0, pfEmp: 0, esiEmp: 0, pt: 0, netPay: 0 }))).map((r, i) => [
+          i + 1, r.employeeCode || '—', r.empName || r.name || '—', r.designation || '—', r.payableDays ?? 0,
+          Number((r.basic || 0) + (r.da || 0)).toFixed(0), Number((r.hra || 0) + (r.allowances || 0)).toFixed(0),
+          Number(r.gross || 0).toFixed(0), Number(r.pfEmp || 0).toFixed(0), Number(r.esiEmp || 0).toFixed(0),
+          Number((r.pt || 0) + (r.otherDed || 0)).toFixed(0), Number(r.netPay || 0).toFixed(2),
+        ]);
+      } else if (reg.path === 'form-xxiii') {
+        cols = [{ h: 'Sl', w: 12 }, { h: 'Emp Code', w: 28 }, { h: 'Name of Workman', w: 72 }, { h: 'Designation', w: 50 }, { h: 'OT Hours', w: 32 }, { h: 'Remarks', w: usableW - 194 }];
+        bodyRows = attFiltered.filter((a) => Number(a.otHours) > 0).map((a, i) => {
+          const e = empFiltered.find((x) => x.id === a.empId) || {};
+          return [i + 1, a.employeeCode || e.employeeCode || '—', a.empName || e.name || '—', e.designation || '—', a.otHours, 'As per attendance register'];
+        });
+      } else if (reg.path === 'form-xiii') {
+        cols = [{ h: 'Sl', w: 10 }, { h: 'Code', w: 22 }, { h: 'Name', w: 48 }, { h: 'Father Name', w: 42 }, { h: 'Sex', w: 14 }, { h: 'Designation', w: 36 }, { h: 'DOJ', w: 24 }, { h: 'UAN / ESIC', w: 40 }, { h: 'Mobile', w: usableW - 236 }];
+        bodyRows = empFiltered.map((e, i) => [i + 1, e.employeeCode || '—', e.name, e.fatherName || '—', e.gender || '—', e.designation || '—', e.doj || '—', [e.uan, e.esicNumber].filter(Boolean).join(' / ') || '—', e.mobile || '—']);
+      } else {
+        cols = [{ h: 'Sl', w: 12 }, { h: 'Name of Workman', w: 66 }, { h: 'Designation', w: 44 }, { h: 'Particulars', w: 68 }, { h: 'Amount (Rs.)', w: 32 }, { h: 'Remarks', w: usableW - 222 }];
+        bodyRows = [['—', 'NIL', '—', 'No entries recorded for this period', '0.00', 'NIL Register']];
+      }
+
+      // Render table with header repeat on page breaks
+      const drawTableHeader = (cy) => {
+        doc.setFillColor(30, 58, 138);
+        doc.rect(mx, cy, usableW, 7.5, 'F');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(7.2); doc.setTextColor(255, 255, 255);
+        let cx = mx;
+        cols.forEach((c) => {
+          doc.text(c.h, cx + 2, cy + 5.0);
+          cx += c.w;
+        });
+        return cy + 7.5;
+      };
+      y = drawTableHeader(y);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.2); doc.setTextColor(17, 24, 39);
+      if (!bodyRows.length) bodyRows = [['—', 'NIL', '—', 'No records for selected site/month', '0', '—', '—', '—', '—', '—', '—'].slice(0, cols.length)];
+      bodyRows.forEach((row, rIdx) => {
+        if (y + 7 > 168) {
+          doc.addPage();
+          y = drawTableHeader(14);
+          doc.setFont('helvetica', 'normal'); doc.setFontSize(7.2); doc.setTextColor(17, 24, 39);
+        }
+        if (rIdx % 2 === 1) { doc.setFillColor(248, 250, 252); doc.rect(mx, y, usableW, 6.8, 'F'); }
+        doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.18);
+        doc.rect(mx, y, usableW, 6.8, 'S');
+        let cx = mx;
+        cols.forEach((c, ci) => {
+          if (ci > 0) doc.line(cx, y, cx, y + 6.8);
+          doc.text(doc.splitTextToSize(safe(row[ci] ?? ''), c.w - 3)[0] || '', cx + 2, y + 4.7);
+          cx += c.w;
+        });
+        y += 6.8;
+      });
+
+      const sigTopY = Math.min(Math.max(y + 8, 152), 160);
+      if (sigTopY + 32 > 202) doc.addPage();
+      drawUniversalSignatureBox(doc, {
+        profile: prof,
+        ps,
+        rightX: pageW - mx,
+        topY: sigTopY > 160 ? 20 : sigTopY,
+        docTitle: reg.title.toUpperCase(),
+        docNumber: `${MONTH_NAMES[month - 1]}-${year}${selSite ? '-' + selSite.name : ''}`,
+        showStamp: true,
+        stampLeftMinX: pageW / 2,
+      });
+
+      drawUniversalDocFooter(doc, { label: reg.title, pageW, marginX: mx, showJurisdiction: false });
+      doc.save(`${reg.path}-${year}-${String(month).padStart(2, '0')}${selSite ? '-' + selSite.name.replace(/[^a-zA-Z0-9_-]/g, '_') : ''}.pdf`);
+      toast(`Downloaded ${reg.title} PDF`, 'success');
+    } catch (e) {
+      console.error(e);
+      toast(e?.message || 'PDF generation failed', 'error');
+    }
   };
 
   const saveAtt = async () => {
@@ -649,45 +843,89 @@ export default function HrmView() {
         </div>
       )}
 
-      {tab === 'attendance' && (
+      {tab === 'attendance' && (() => {
+        const visibleAttRows = attRows.filter((r) => {
+          const emp = employees.find((e) => e.id === r.empId);
+          if (attSiteId && emp?.siteId !== attSiteId && emp?.site !== (config.sites || []).find((s) => s.id === attSiteId)?.name) return false;
+          if (attSearch.trim()) {
+            const q = attSearch.trim().toLowerCase();
+            if (!`${r.empName || ''} ${r.employeeCode || ''}`.toLowerCase().includes(q)) return false;
+          }
+          return true;
+        });
+        return (
         <div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center', padding: '12px 14px', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12, background: 'var(--surface, #fff)' }}>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={buildAttGrid}>Load grid</button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => fillAll('P')}>Fill P</button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => fillAll('A')}>Fill A</button>
-            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={saveAtt}>Save attendance</button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadHrmReport(`/api/hrm/reports/attendance?month=${month}&year=${year}`, `attendance-${year}-${month}.csv`)}>Download attendance CSV</button>
-            <span className="text-muted" style={{ fontSize: 12 }}>Codes: P present · A absent · H half · W weekly off · PL paid leave</span>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', border: '1px solid var(--border, #e2e8f0)', borderRadius: 12, background: 'var(--surface, #fff)' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={buildAttGrid}>Load grid</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => fillAll('P')}>Fill All P</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => fillAll('A')}>Fill All A</button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={saveAtt}>Save attendance</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadHrmReport(`/api/hrm/reports/attendance?month=${month}&year=${year}`, `attendance-${year}-${month}.csv`)}>CSV</button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {(config.sites || []).length > 0 && (
+                <select className="form-input" style={{ height: 30, fontSize: 12, minWidth: 140, padding: '2px 8px' }} value={attSiteId} onChange={(e) => setAttSiteId(e.target.value)}>
+                  <option value="">All sites</option>
+                  {(config.sites || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              )}
+              <input type="search" className="form-input" placeholder="Search staff…" value={attSearch} onChange={(e) => setAttSearch(e.target.value)} style={{ height: 30, fontSize: 12, width: 155, padding: '2px 8px' }} />
+            </div>
+            <div style={{ width: '100%', fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span>Click a day header (<strong>1–{daysInMonth}</strong>) to toggle column P↔W · Double-click any cell to cycle:</span>
+              {[['P', 'Present'], ['A', 'Absent'], ['H', 'Half'], ['W', 'Off'], ['PL', 'Leave']].map(([c, l]) => {
+                const st = dayStyle(c);
+                return <span key={c} style={{ background: st.bg, color: st.fg, border: `1px solid ${st.bd}`, padding: '1px 6px', borderRadius: 4, fontWeight: 700, fontSize: 10.5 }}>{c} {l}</span>;
+              })}
+            </div>
           </div>
-          <div className="glass-panel" style={{ overflow: 'auto', maxHeight: 'calc(100vh - 205px)', minHeight: 'min(520px, calc(100vh - 260px))', borderRadius: 12, width: '100%', maxWidth: '100%' }}>
+          <div className="glass-panel" style={{ overflow: 'auto', maxHeight: 'calc(100vh - 230px)', minHeight: 'min(480px, calc(100vh - 280px))', borderRadius: 12, width: '100%', maxWidth: '100%' }}>
             <table className="data-table" style={{ width: 'max-content', minWidth: '100%', fontSize: 12, borderCollapse: 'separate', borderSpacing: 0 }}>
               <thead>
                 <tr>
-                  <th style={{ position: 'sticky', left: 0, background: 'var(--surface, #fff)', zIndex: 3, minWidth: 190, width: 190, boxShadow: '2px 0 4px rgba(15,23,42,0.05)' }}>Employee</th>
+                  <th style={{ position: 'sticky', left: 0, background: 'var(--surface, #fff)', zIndex: 3, minWidth: 185, width: 185, boxShadow: '2px 0 4px rgba(15,23,42,0.05)' }}>Employee</th>
                   {Array.from({ length: daysInMonth }, (_, i) => (
-                    <th key={i} style={{ width: 36, minWidth: 36, textAlign: 'center', padding: '6px 2px', position: 'sticky', top: 0, zIndex: 2, background: 'var(--surface, #fff)' }}>{i + 1}</th>
+                    <th key={i} onClick={() => fillColumn(i + 1)} title={`Click to toggle Day ${i + 1} between P & W`} style={{ width: 34, minWidth: 34, textAlign: 'center', padding: '6px 2px', position: 'sticky', top: 0, zIndex: 2, background: 'var(--surface, #fff)', cursor: 'pointer' }}>{i + 1}</th>
                   ))}
-                  <th style={{ minWidth: 76, whiteSpace: 'nowrap' }}>Pay days</th>
-                  <th title="Overtime hours for payroll (× daily rate × OT multiplier)" style={{ minWidth: 84, whiteSpace: 'nowrap' }}>OT hrs</th>
+                  <th style={{ minWidth: 44, textAlign: 'center', color: '#166534' }}>P</th>
+                  <th style={{ minWidth: 44, textAlign: 'center', color: '#991b1b' }}>A</th>
+                  <th style={{ minWidth: 68, whiteSpace: 'nowrap', textAlign: 'right' }}>Pay days</th>
+                  <th title="Overtime hours for payroll" style={{ minWidth: 78, whiteSpace: 'nowrap' }}>OT hrs</th>
                 </tr>
               </thead>
               <tbody>
-                {attRows.map((r) => (
+                {visibleAttRows.map((r) => {
+                  let pCnt = 0, aCnt = 0;
+                  for (let d = 1; d <= daysInMonth; d++) {
+                    const v = String(r.days?.['D' + d] || '').toUpperCase();
+                    if (v === 'P') pCnt++;
+                    else if (v === 'A') aCnt++;
+                  }
+                  return (
                   <tr key={r.empId}>
-                    <td style={{ position: 'sticky', left: 0, background: 'var(--surface, #fff)', fontWeight: 600, minWidth: 190, width: 190, zIndex: 1, boxShadow: '2px 0 4px rgba(15,23,42,0.05)', whiteSpace: 'nowrap' }}>{r.empName || r.employeeCode}</td>
+                    <td style={{ position: 'sticky', left: 0, background: 'var(--surface, #fff)', fontWeight: 600, minWidth: 185, width: 185, zIndex: 1, boxShadow: '2px 0 4px rgba(15,23,42,0.05)', whiteSpace: 'nowrap' }}>
+                      {r.empName || r.employeeCode}
+                      {r.employeeCode && r.empName && <span style={{ display: 'block', fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>{r.employeeCode}</span>}
+                    </td>
                     {Array.from({ length: daysInMonth }, (_, i) => {
                       const k = 'D' + (i + 1);
+                      const val = r.days?.[k] || '';
+                      const st = dayStyle(val);
                       return (
-                        <td key={k} style={{ padding: '3px 2px', minWidth: 36, textAlign: 'center' }}>
+                        <td key={k} style={{ padding: '3px 2px', minWidth: 34, textAlign: 'center' }}>
                           <input
-                            value={r.days?.[k] || ''}
+                            value={val}
+                            onDoubleClick={() => cycleDay(r.empId, k, val)}
                             onChange={(e) => setDay(r.empId, k, e.target.value.slice(0, 2))}
-                            style={{ width: 32, minWidth: 32, height: 30, boxSizing: 'border-box', textAlign: 'center', fontSize: 11, fontWeight: 600, padding: '3px 1px', borderRadius: 6, border: '1px solid var(--border, #cbd5e1)', background: 'var(--surface, #fff)' }}
+                            style={{ width: 30, minWidth: 30, height: 28, boxSizing: 'border-box', textAlign: 'center', fontSize: 11, fontWeight: 700, padding: '2px 1px', borderRadius: 6, border: `1px solid ${st.bd}`, background: st.bg, color: st.fg, cursor: 'pointer' }}
                             maxLength={2}
                           />
                         </td>
                       );
                     })}
+                    <td style={{ textAlign: 'center', fontWeight: 700, color: '#166534' }}>{pCnt}</td>
+                    <td style={{ textAlign: 'center', fontWeight: 700, color: aCnt ? '#991b1b' : '#94a3b8' }}>{aCnt}</td>
                     <td className="text-end" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{r.payableDays}</td>
                     <td>
                       <input
@@ -695,7 +933,7 @@ export default function HrmView() {
                         type="number"
                         min={0}
                         step={0.5}
-                        style={{ width: 68, minWidth: 68, padding: '5px 6px', fontSize: 12, borderRadius: 6 }}
+                        style={{ width: 64, minWidth: 64, padding: '4px 6px', fontSize: 12, borderRadius: 6 }}
                         value={r.otHours ?? 0}
                         onChange={(e) => {
                           const v = e.target.value;
@@ -704,15 +942,17 @@ export default function HrmView() {
                       />
                     </td>
                   </tr>
-                ))}
-                {!attRows.length && (
-                  <tr><td colSpan={daysInMonth + 3} className="text-muted" style={{ textAlign: 'center' }}>Click Load grid</td></tr>
+                  );
+                })}
+                {!visibleAttRows.length && (
+                  <tr><td colSpan={daysInMonth + 5} className="text-muted" style={{ textAlign: 'center', padding: 24 }}>{attRows.length ? 'No staff match filter' : 'Click Load grid'}</td></tr>
                 )}
               </tbody>
             </table>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'payroll' && (
         <div>
@@ -915,9 +1155,9 @@ export default function HrmView() {
             <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 14, background: 'var(--surface, #fff)', gridColumn: '1 / -1' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 12, justifyContent: 'space-between' }}>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>CLRA labour registers (Excel)</div>
+                  <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>CLRA labour registers (Excel &amp; Signed PDF)</div>
                   <p className="text-muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
-                    Form T, XVII, XXII, XX, XXI, XXIII, XIII — headers use contractor / establishment / principal employer (global HR Settings or per-site). Open .xls in Excel → Save As .xlsx if needed.
+                    Form T, XVII, XXII, XX, XXI, XXIII, XIII — automatically uses the selected site&apos;s contractor / establishment / principal employer header (or global HR Settings). PDF includes letterhead &amp; digital signature.
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -942,7 +1182,10 @@ export default function HrmView() {
                   <div key={r.path} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
                     <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>{r.title}</div>
                     <p className="text-muted" style={{ fontSize: 11, margin: '0 0 10px' }}>{r.tip}</p>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadHrmReport(statUrl(r.path), `${r.path}-${year}-${month}.xls`)}>Download Excel</button>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => downloadHrmReport(statUrl(r.path), `${r.path}-${year}-${month}.xls`)}>Excel</button>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => downloadClraPdf(r)}>Signed PDF</button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1015,93 +1258,125 @@ export default function HrmView() {
       )}
 
       {tab === 'settings' && (
-        <div className="glass-panel" style={{ padding: 20, width: '100%', maxWidth: '100%' }}>
-          <h3 style={{ marginTop: 0 }}>HR Settings</h3>
-          <p className="text-muted" style={{ fontSize: 13 }}>
-            PF wage ceiling default ₹15,000; ESI eligibility typically when gross ≤ ₹21,000 (update if law changes). Sites below feed the employee form location picker (filter by state).
-          </p>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div className="form-group">
-              <label className="form-label">Employer / establishment name</label>
-              <input className="form-input" value={config.employerName || ''} onChange={(e) => setConfig({ ...config, employerName: e.target.value })} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%' }}>
+          {/* Card 1: Employer & Statutory Codes */}
+          <div className="glass-panel" style={{ padding: 18 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.02rem' }}>Employer &amp; Statutory Rules</h3>
+                <p className="text-muted" style={{ fontSize: 12, margin: '2px 0 0' }}>PF ceiling default ₹15,000 · ESI gross cap ₹21,000 · drives payroll &amp; ECR/ESIC exports.</p>
+              </div>
+              <button type="button" className="btn btn-primary btn-sm" onClick={saveConfig}>Save HR Settings</button>
             </div>
-            <div className="form-group">
-              <label className="form-label">EPFO establishment code</label>
-              <input className="form-input" value={config.establishmentCode || ''} onChange={(e) => setConfig({ ...config, establishmentCode: e.target.value })} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">ESIC employer code</label>
-              <input className="form-input" value={config.esicCode || ''} onChange={(e) => setConfig({ ...config, esicCode: e.target.value })} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">Contractor name and address</label>
-              <textarea className="form-input" rows={2} value={config.contractorNameAddress || ''} onChange={(e) => setConfig({ ...config, contractorNameAddress: e.target.value })} placeholder="Name and full postal address of contractor" style={{ resize: 'vertical', minHeight: 64 }} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">Nature and location of work</label>
-              <textarea className="form-input" rows={2} value={config.natureLocationOfWork || ''} onChange={(e) => setConfig({ ...config, natureLocationOfWork: e.target.value })} placeholder="Nature of work and site/location address" style={{ resize: 'vertical', minHeight: 64 }} />
-            </div>
-            <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-              <label className="form-label">Name and address of establishment where contract work is carried on</label>
-              <textarea className="form-input" rows={2} value={config.contractEstablishmentNameAddress || ''} onChange={(e) => setConfig({ ...config, contractEstablishmentNameAddress: e.target.value })} placeholder="Establishment name, site address, village/taluk/district/state/PIN" style={{ resize: 'vertical', minHeight: 64 }} />
-            </div>
-            <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-              <label className="form-label">Name and address of principal employer</label>
-              <textarea className="form-input" rows={2} value={config.principalEmployerNameAddress || ''} onChange={(e) => setConfig({ ...config, principalEmployerNameAddress: e.target.value })} placeholder="Principal employer's legal name and full address" style={{ resize: 'vertical', minHeight: 64 }} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">PF wage cap (₹)</label>
-              <input className="form-input" type="number" value={config.pfCap ?? 15000} onChange={(e) => setConfig({ ...config, pfCap: Number(e.target.value) || 0 })} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">ESI gross cap (₹)</label>
-              <input className="form-input" type="number" value={config.esiCap ?? 21000} onChange={(e) => setConfig({ ...config, esiCap: Number(e.target.value) || 0 })} />
-            </div>
-            <div className="form-group">
-              <label className="form-label">Proration</label>
-              <select className="form-input" value={config.proration || 'ACTUAL'} onChange={(e) => setConfig({ ...config, proration: e.target.value })}>
-                <option value="ACTUAL">Actual calendar days</option>
-                <option value="26">26-day month</option>
-                <option value="30">30-day month</option>
-              </select>
-            </div>
-            <div className="form-group">
-              <label className="form-label">PF base</label>
-              <select className="form-input" value={config.pfBase || 'BASIC_DA'} onChange={(e) => setConfig({ ...config, pfBase: e.target.value })}>
-                <option value="BASIC_DA">Basic + DA</option>
-                <option value="BASIC">Basic only</option>
-              </select>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Employer / establishment name</label>
+                <input className="form-input" value={config.employerName || ''} onChange={(e) => setConfig({ ...config, employerName: e.target.value })} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">EPFO establishment code</label>
+                <input className="form-input" value={config.establishmentCode || ''} onChange={(e) => setConfig({ ...config, establishmentCode: e.target.value })} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">ESIC employer code</label>
+                <input className="form-input" value={config.esicCode || ''} onChange={(e) => setConfig({ ...config, esicCode: e.target.value })} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">PF wage cap (₹)</label>
+                <input className="form-input" type="number" value={config.pfCap ?? 15000} onChange={(e) => setConfig({ ...config, pfCap: Number(e.target.value) || 0 })} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">ESI gross cap (₹)</label>
+                <input className="form-input" type="number" value={config.esiCap ?? 21000} onChange={(e) => setConfig({ ...config, esiCap: Number(e.target.value) || 0 })} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Proration</label>
+                <select className="form-input" value={config.proration || 'ACTUAL'} onChange={(e) => setConfig({ ...config, proration: e.target.value })}>
+                  <option value="ACTUAL">Actual calendar days</option>
+                  <option value="26">26-day month</option>
+                  <option value="30">30-day month</option>
+                </select>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">PF base</label>
+                <select className="form-input" value={config.pfBase || 'BASIC_DA'} onChange={(e) => setConfig({ ...config, pfBase: e.target.value })}>
+                  <option value="BASIC_DA">Basic + DA</option>
+                  <option value="BASIC">Basic only</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <h4 style={{ marginTop: 20, marginBottom: 8 }}>Sites / locations</h4>
-          <p className="text-muted" style={{ fontSize: 12 }}>Optional state link filters the site dropdown when an employee’s state is set.</p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-            <input className="form-input" placeholder="Site name" value={siteDraft.name} onChange={(e) => setSiteDraft({ ...siteDraft, name: e.target.value })} style={{ maxWidth: 200 }} />
-            <select className="form-input" value={siteDraft.state} onChange={(e) => setSiteDraft({ ...siteDraft, state: e.target.value })} style={{ maxWidth: 200 }}>
-              <option value="">Any state</option>
-              {(INDIAN_STATES || []).map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <button type="button" className="btn btn-secondary" onClick={addSite}>Add site</button>
+          {/* Card 2: Default CLRA Statutory Headers */}
+          <div className="glass-panel" style={{ padding: 18 }}>
+            <h3 style={{ margin: '0 0 4px', fontSize: '1.02rem' }}>Default CLRA Statutory Headers</h3>
+            <p className="text-muted" style={{ fontSize: 12, margin: '0 0 12px' }}>Fallback values used on CLRA Form T / XVII / XIII / XXIII when a specific site doesn&apos;t define its own header below.</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 12 }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Contractor name and address</label>
+                <textarea className="form-input" rows={2} value={config.contractorNameAddress || ''} onChange={(e) => setConfig({ ...config, contractorNameAddress: e.target.value })} placeholder="Name and full postal address of contractor" style={{ resize: 'vertical', minHeight: 58 }} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Nature and location of work</label>
+                <textarea className="form-input" rows={2} value={config.natureLocationOfWork || ''} onChange={(e) => setConfig({ ...config, natureLocationOfWork: e.target.value })} placeholder="Nature of work and site/location address" style={{ resize: 'vertical', minHeight: 58 }} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Establishment where contract work is carried on</label>
+                <textarea className="form-input" rows={2} value={config.contractEstablishmentNameAddress || ''} onChange={(e) => setConfig({ ...config, contractEstablishmentNameAddress: e.target.value })} placeholder="Establishment name, site address, village/taluk/district/state/PIN" style={{ resize: 'vertical', minHeight: 58 }} />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Name and address of principal employer</label>
+                <textarea className="form-input" rows={2} value={config.principalEmployerNameAddress || ''} onChange={(e) => setConfig({ ...config, principalEmployerNameAddress: e.target.value })} placeholder="Principal employer's legal name and full address" style={{ resize: 'vertical', minHeight: 58 }} />
+              </div>
+            </div>
           </div>
-          <table className="data-table" style={{ width: '100%', marginBottom: 16 }}>
-            <thead><tr><th>Site</th><th>State</th><th></th></tr></thead>
-            <tbody>
-              {(config.sites || []).map((s) => (
-                <tr key={s.id}>
-                  <td>{s.name}</td>
-                  <td>{s.state || 'Any'}</td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSiteEdit({ ...s })}>Statutory header</button>{' '}
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => removeSite(s.id)}>Remove</button>
-                  </td>
-                </tr>
-              ))}
-              {!(config.sites || []).length && <tr><td colSpan={3} className="text-muted">No sites — add Head Office / sites above</td></tr>}
-            </tbody>
-          </table>
 
-          <button type="button" className="btn btn-primary" onClick={saveConfig}>Save HR settings</button>
+          {/* Card 3: Multi-Site / Work Locations Manager */}
+          <div className="glass-panel" style={{ padding: 18 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.02rem' }}>Sites &amp; Work Locations ({(config.sites || []).length})</h3>
+                <p className="text-muted" style={{ fontSize: 12, margin: '2px 0 0' }}>Working at multiple sites? Click <strong>Statutory header</strong> on each site so CLRA reports print that site&apos;s exact Principal Employer, Establishment &amp; Location.</p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+              <input className="form-input" placeholder="New site name (e.g. Gani Solar Park)" value={siteDraft.name} onChange={(e) => setSiteDraft({ ...siteDraft, name: e.target.value })} style={{ minWidth: 220, flex: '1 1 220px', maxWidth: 320 }} />
+              <select className="form-input" value={siteDraft.state} onChange={(e) => setSiteDraft({ ...siteDraft, state: e.target.value })} style={{ minWidth: 180, maxWidth: 220 }}>
+                <option value="">Any state</option>
+                {(INDIAN_STATES || []).map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <button type="button" className="btn btn-primary btn-sm" onClick={addSite}>+ Add Site</button>
+            </div>
+            <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
+              <table className="data-table" style={{ width: '100%', margin: 0 }}>
+                <thead><tr><th>Site</th><th>State</th><th>CLRA Header Status</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
+                <tbody>
+                  {(config.sites || []).map((s) => {
+                    const hasHdr = !!(s.natureLocationOfWork || s.contractEstablishmentNameAddress || s.principalEmployerNameAddress);
+                    return (
+                      <tr key={s.id}>
+                        <td style={{ fontWeight: 600 }}>{s.name}</td>
+                        <td>{s.state || 'Any'}</td>
+                        <td>
+                          <span style={{
+                            display: 'inline-block', fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
+                            background: hasHdr ? '#dcfce7' : '#fef3c7', color: hasHdr ? '#166534' : '#92400e',
+                          }}>
+                            {hasHdr ? '✓ Custom header set' : 'Using default header'}
+                          </span>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSiteEdit({ ...s })}>Statutory header</button>{' '}
+                          <button type="button" className="btn btn-secondary btn-sm" style={{ color: '#dc2626' }} onClick={() => removeSite(s.id)}>Remove</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!(config.sites || []).length && <tr><td colSpan={4} className="text-muted" style={{ textAlign: 'center', padding: 18 }}>No sites yet — add your Head Office or project sites above.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 

@@ -77,7 +77,7 @@ export default function UserGuideView() {
       const ensureSpace = (needed) => {
         if (y + needed > pageHeight - marginBottom) {
           pdf.setFontSize(8); pdf.setTextColor(150);
-          pdf.text(`Page ${pageNum} — Free GST Billing Software User Guide`, pageWidth / 2, pageHeight - 8, { align: 'center' });
+          pdf.text(`Page ${pageNum} — SD Dynamics ERP User Guide`, pageWidth / 2, pageHeight - 8, { align: 'center' });
           pdf.addPage();
           pageNum += 1;
           y = marginTop;
@@ -99,9 +99,9 @@ export default function UserGuideView() {
       };
 
       // Cover-page-ish heading
-      writeWrapped('Free GST Billing Software', { size: 22, bold: true, color: [30, 64, 175] });
-      writeWrapped('User Guide — v1.4.0', { size: 12, color: [100, 116, 139] });
-      writeWrapped(`Generated on ${new Date().toLocaleDateString()}. by DiceCodes — github.com/veeranki97/Bharatbill2`, { size: 9, color: [148, 163, 184] });
+      writeWrapped('SD Dynamics ERP', { size: 22, bold: true, color: [30, 64, 175] });
+      writeWrapped('User Guide — v2.5.18', { size: 12, color: [100, 116, 139] });
+      writeWrapped(`Generated on ${new Date().toLocaleDateString()} · github.com/veeranki97/sd-dynamics-erp`, { size: 9, color: [148, 163, 184] });
       y += 4;
 
       GUIDE_CONTENT.forEach(block => {
@@ -169,9 +169,9 @@ export default function UserGuideView() {
 
       // Final-page footer
       pdf.setFontSize(8); pdf.setTextColor(150);
-      pdf.text(`Page ${pageNum} — Free GST Billing Software User Guide`, pageWidth / 2, pageHeight - 8, { align: 'center' });
+      pdf.text(`Page ${pageNum} — SD Dynamics ERP User Guide`, pageWidth / 2, pageHeight - 8, { align: 'center' });
 
-      pdf.save('Free-GST-Billing-User-Guide.pdf');
+      pdf.save('SD-Dynamics-ERP-User-Guide.pdf');
       toast('User Guide PDF downloaded', 'success');
     } catch (err) {
       console.error(err);

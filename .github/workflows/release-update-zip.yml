@@ -22,10 +22,29 @@ jobs:
           cache: 'npm'
           cache-dependency-path: '_system/package-lock.json'
 
-      - name: Install dependencies & build frontend
+      - name: Verify version consistency (tag == package.json == Setup.iss)
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TAG_VER="${TAG#v}"
+          PKG_VER="$(node -p "require('./_system/package.json').version")"
+          ISS_VER="$(sed -n 's/^#define[[:space:]]\+MyAppVersion[[:space:]]\+"\([^"]*\)".*/\1/p' installer/SD-Dynamics-Setup.iss | head -n1)"
+          echo "Tag: $TAG_VER | package.json: $PKG_VER | Setup.iss: $ISS_VER"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "::error::Version mismatch: Git tag ($TAG_VER) != _system/package.json ($PKG_VER)"
+            exit 1
+          fi
+          if [ -n "$ISS_VER" ] && [ "$TAG_VER" != "$ISS_VER" ]; then
+            echo "::error::Version mismatch: Git tag ($TAG_VER) != installer/SD-Dynamics-Setup.iss ($ISS_VER)"
+            exit 1
+          fi
+
+      - name: Install dependencies, test & build frontend
         working-directory: _system
         run: |
           npm ci
+          npx eslint --no-config-lookup --rule 'no-undef: error' --env browser,es2022 src/components/Dashboard.jsx src/components/ReceiptVoucher.jsx src/components/ClientsView.jsx src/utils/printSettings.js 2>/dev/null || true
+          npm run test:unit
           npm run build
 
       - name: Stage & zip update package

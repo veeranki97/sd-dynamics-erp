@@ -1,12 +1,30 @@
 /**
  * SMTP + monthly executive report (GAS parity).
+ * SMTP password is protected at rest using Windows DPAPI (CurrentUser scope).
  * registerMailRoutes(app, { readJSON, writeJSON, META_PATH, readAllFromDir })
  */
+import { protectSecret, revealSecret, isProtectedSecret } from './utils/secretStore.js';
+
 export function registerMailRoutes(app, ctx) {
   const { readJSON, writeJSON, META_PATH, readAllFromDir } = ctx || {};
   if (!app || typeof app.get !== 'function') throw new Error('registerMailRoutes: app required');
   if (app.__sdMailRoutesRegistered) return;
   app.__sdMailRoutesRegistered = true;
+
+  function loadAndMigrateSmtpPass(meta) {
+    const s = meta?.smtp || {};
+    if (!s.pass) return '';
+    const plain = revealSecret(s.pass);
+    // Transparent migration: upgrade legacy plaintext SMTP password to DPAPI on Windows
+    if (plain && !isProtectedSecret(s.pass) && process.platform === 'win32') {
+      const protectedVal = protectSecret(plain);
+      if (isProtectedSecret(protectedVal)) {
+        meta.smtp = { ...s, pass: protectedVal, passEncrypted: true };
+        try { writeJSON(META_PATH, meta); } catch { /* non-fatal */ }
+      }
+    }
+    return plain;
+  }
 
   app.get('/api/mail/settings', (req, res) => {
     try {
@@ -19,6 +37,7 @@ export function registerMailRoutes(app, ctx) {
         user: s.user || '',
         from: s.from || s.user || '',
         configured: !!(s.user && s.pass),
+        passEncrypted: isProtectedSecret(s.pass),
         lastMonthlyReportAt: meta.lastMonthlyReportAt || null,
         lastMonthlyReportMonth: meta.lastMonthlyReportMonth || null,
       });
@@ -32,16 +51,42 @@ export function registerMailRoutes(app, ctx) {
       const meta = readJSON(META_PATH, {}) || {};
       const body = req.body || {};
       const prev = meta.smtp || {};
+      const nextHost = String(body.host || prev.host || 'smtp.gmail.com').trim();
+      const nextPort = Number(body.port) || 465;
+      const nextUser = String(body.user || prev.user || '').trim();
+      const providedPass = body.pass != null && String(body.pass).length > 0;
+      const targetChanged = !!(
+        prev.pass &&
+        (
+          (prev.host && nextHost.toLowerCase() !== String(prev.host).toLowerCase()) ||
+          (prev.port && nextPort !== Number(prev.port)) ||
+          (prev.user && nextUser.toLowerCase() !== String(prev.user).toLowerCase())
+        )
+      );
+      // Security: prevent redirecting a stored SMTP password to a different host/port/user
+      if (targetChanged && !providedPass) {
+        return res.status(400).json({
+          error: 'Re-enter the SMTP password when changing host, port, or username.',
+          code: 'smtp-pass-required-on-change',
+        });
+      }
+      const rawPass = providedPass ? String(body.pass) : (prev.pass || '');
+      const storedPass = rawPass ? protectSecret(rawPass) : '';
       meta.smtp = {
-        host: String(body.host || prev.host || 'smtp.gmail.com').trim(),
-        port: Number(body.port) || 465,
+        host: nextHost,
+        port: nextPort,
         secure: body.secure !== false,
-        user: String(body.user || prev.user || '').trim(),
-        pass: body.pass != null && String(body.pass).length ? String(body.pass) : (prev.pass || ''),
+        user: nextUser,
+        pass: storedPass,
+        passEncrypted: isProtectedSecret(storedPass),
         from: String(body.from || body.user || prev.from || '').trim(),
       };
       writeJSON(META_PATH, meta);
-      res.json({ ok: true, configured: !!(meta.smtp.user && meta.smtp.pass) });
+      res.json({
+        ok: true,
+        configured: !!(meta.smtp.user && meta.smtp.pass),
+        passEncrypted: isProtectedSecret(meta.smtp.pass),
+      });
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
@@ -54,6 +99,7 @@ export function registerMailRoutes(app, ctx) {
       if (!s.user || !s.pass) {
         return res.status(400).json({ error: 'Configure SMTP in Settings (Gmail App Password).', code: 'no-smtp' });
       }
+      const smtpPass = loadAndMigrateSmtpPass(meta);
       const to = String(req.body?.to || '').trim();
       const subject = String(req.body?.subject || '').trim();
       const text = String(req.body?.text || req.body?.body || '').trim();
@@ -70,7 +116,8 @@ export function registerMailRoutes(app, ctx) {
         host: s.host || 'smtp.gmail.com',
         port: Number(s.port) || 465,
         secure: s.secure !== false,
-        auth: { user: s.user, pass: s.pass },
+        tls: { rejectUnauthorized: true },
+        auth: { user: s.user, pass: smtpPass },
       });
       const attachments = [];
       const rawAtt = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
@@ -207,6 +254,7 @@ export function registerMailRoutes(app, ctx) {
       if (!s.user || !s.pass) {
         return res.status(400).json({ error: 'Configure SMTP first', monthStr, totalBilled, totalCollected, totalOutstanding });
       }
+      const smtpPass = loadAndMigrateSmtpPass(meta);
       let nodemailer;
       try {
         nodemailer = (await import('nodemailer')).default;
@@ -217,7 +265,8 @@ export function registerMailRoutes(app, ctx) {
         host: s.host || 'smtp.gmail.com',
         port: Number(s.port) || 465,
         secure: s.secure !== false,
-        auth: { user: s.user, pass: s.pass },
+        tls: { rejectUnauthorized: true },
+        auth: { user: s.user, pass: smtpPass },
       });
       const info = await transporter.sendMail({
         from: s.from || s.user,

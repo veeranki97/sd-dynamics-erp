@@ -869,7 +869,7 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
       message: msg,
       title: `Invoice ${bill.invoiceNumber}`,
       filename: `${bill.invoiceNumber || 'Invoice'}.pdf`,
-      getPdfBlob: () => buildBillPdfBlob(bill, profile),
+      getPdfBlob: () => buildBillPdfBlob(bill, profileForStatement || {}),
       toast,
     });
   };

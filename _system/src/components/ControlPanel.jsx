@@ -265,15 +265,12 @@ export default function ControlPanel() {
       setLastResult({ action, ...data });
       if (data.ok) {
         if (action === 'update') {
-          // Keep the sliding blue progress bar visible silently while PowerShell backs up, downloads, swaps files & restarts SD Dynamics
-          setProg({
+          // Switch cleanly to upstream-style in-app "Starting again..." overlay while updater swaps files & restarts
+          setProg(p => ({ ...p, open: false }));
+          setRestartSplash({
             open: true,
-            title: 'Updating SD Dynamics…',
-            message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
-            subNote: 'Please do not close this window. Your books are kept as they are.',
-            progress: 70,
-            indeterminate: true,
-            state: 'running',
+            message: 'Updating & starting again…',
+            subNote: 'Installing the latest version. Your books are kept safe — this page reloads automatically when ready.',
           });
         } else {
           doneProg(`${prettyAction(action)} Completed`, 'Completed successfully.');

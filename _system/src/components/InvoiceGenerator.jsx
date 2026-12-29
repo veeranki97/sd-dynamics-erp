@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue, memo } from 'react';
 import { FileText, ArrowLeft, Plus, Trash2, Download, UserPlus, Pencil, Settings, SlidersHorizontal, Package, Clock, Lightbulb, Share2, Search, ChevronUp, ChevronDown, MessageCircle, Check, Loader, Truck, Printer, Eye, EyeOff, Copy, ArrowDown, Layers, Link2 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -32,6 +32,9 @@ import { findLastClientItemRate } from '../utils/clientHistory';
 import QRCode from 'qrcode';
 
 
+
+const EMPTY_SUGGESTIONS = [];
+const DEFAULT_TAX_RATES = [0, 5, 12, 18, 28, 40];
 
 // Premium invoice helpers: currency-aware amount words without changing shared utils.
 const IG_CURRENCY_WORDS = {
@@ -91,6 +94,24 @@ const IG_FOCUS_STYLE = `
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
+}
+.ig-premium-form .sd-line-grid .line-item-field.line-item-delete {
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 4px !important;
+  padding-bottom: 0 !important;
+  white-space: nowrap;
+}
+.ig-premium-form .sd-line-grid .line-item-field.line-item-delete .icon-btn {
+  width: 30px;
+  height: 36px;
+  flex: 0 0 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
 }
 .ig-premium-form .sd-line-grid .line-item-field .form-input {
   width: 100%;
@@ -375,7 +396,7 @@ const LineItem = memo(function LineItem({
   units, countryTaxRates, filterUnitsByMode, invoiceMode, costCenters,
   currency, profileCountry, suggestions,
   onFieldChange, onSelectProduct, onSetProductSearch,
-  onAddCustomUnit, onAddCustomSac, onRemoveCustomUnit, onRemove, clampNonNeg,
+  onAddCustomUnit, onAddCustomSac, onRemoveCustomUnit, onRemove, onFillDownRow, clampNonNeg,
   isLastRow, onAddRow, onReorderItem,
 }) {
   // v1.10.37 — Keyboard shortcut: Enter on any input inside the LAST
@@ -405,7 +426,7 @@ const LineItem = memo(function LineItem({
         e.dataTransfer.setData('text/plain', String(item.id));
         e.currentTarget.classList.add('ig-row-dragging');
       }} onDragEnd={(e) => e.currentTarget.classList.remove('ig-row-dragging')} onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }} onDrop={(e) => { e.preventDefault(); const fromId = e.dataTransfer.getData('text/plain'); if (fromId && fromId !== String(item.id)) onReorderItem?.(fromId, item.id); }} onKeyDown={handleRowKeyDown}
-      style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,2.8fr) minmax(88px,0.95fr) minmax(72px,0.85fr) minmax(52px,0.55fr) minmax(56px,0.6fr) minmax(72px,0.8fr) minmax(72px,0.8fr) minmax(64px,0.7fr) minmax(56px,0.55fr) auto', gap: 6, alignItems: 'start', width: '100%', minWidth: 720 }}>
+      style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,2.8fr) minmax(88px,0.95fr) minmax(72px,0.85fr) minmax(52px,0.55fr) minmax(56px,0.6fr) minmax(72px,0.8fr) minmax(72px,0.8fr) minmax(64px,0.7fr) 68px', gap: 6, alignItems: 'start', width: '100%', minWidth: 720 }}>
       <div className="line-item-field" style={{ position: 'relative', minWidth: 0, flex: '1 1 auto' }}>
         <label className="form-label">Description</label>
         {/* v1.10.37 — Keyboard nav on product suggestions. Reported:
@@ -605,7 +626,18 @@ const LineItem = memo(function LineItem({
             onChange={(e) => onFieldChange(item.id, 'cessPercent', clampNonNeg(e.target.value))} />
         </div>
       )}
-      <div className="line-item-field line-item-delete">
+      <div className="line-item-field line-item-delete" style={{ display: 'flex', flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
+        {!isLastRow && (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => onFillDownRow?.(item.id)}
+            title="Copy CostHead, HSN/SAC, Unit & GST % from this row to rows below"
+            aria-label="Fill down repeatable fields from this row"
+          >
+            <ArrowDown size={15} />
+          </button>
+        )}
         <button className="icon-btn icon-btn-red" onClick={() => onRemove(item.id)} title="Remove"><Trash2 size={16} /></button>
       </div>
       {/* v1.10.22 — inline expandable description per row. Reported: "add
@@ -981,6 +1013,19 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
   const draftInitialized = useRef(!!draft);
   const [autoSaveStatus, setAutoSaveStatus] = useState('idle'); // 'idle' | 'saving' | 'saved'
   const autoSaveTimer = useRef(null);
+  const autoSaveIdleTimer = useRef(null);
+  const [showFillDown, setShowFillDown] = useState(false);
+  const [fillDownMode, setFillDownMode] = useState('nearest'); // 'nearest' | 'row1'
+  const [fillDownOnlyEmpty, setFillDownOnlyEmpty] = useState(true);
+  const [fillDownFields, setFillDownFields] = useState({
+    costCenterId: true,
+    hsn: true,
+    unit: true,
+    taxPercent: true,
+    cessPercent: false,
+    rate: false,
+    name: false,
+  });
   // v1.10.22 — reported: "if user click back without even changing anything
   // it always ask to save and close". Cause: handleBack checked
   // `autoSaveStatus !== 'saved'`, and autoSaveStatus started at 'idle' on
@@ -1265,9 +1310,12 @@ const validateForSave = useCallback(() => {
     // NEW-bill guard: skip server auto-save until the user has explicitly
     // saved once. The sessionStorage draft is still auto-persisted via the
     // separate effect below, so nothing is lost if the tab crashes.
+    // Clear any pending idle timer so rapid typing doesn't make the status
+    // pill blink between "Saved" and "Ready" on every keystroke.
     if (!editingBill && !hasBeenSaved.current) {
-      setAutoSaveStatus('saved');
-      setTimeout(() => setAutoSaveStatus(s => s === 'saved' ? 'idle' : s), 2000);
+      if (autoSaveIdleTimer.current) clearTimeout(autoSaveIdleTimer.current);
+      setAutoSaveStatus(s => (s === 'saved' ? s : 'saved'));
+      autoSaveIdleTimer.current = setTimeout(() => setAutoSaveStatus(s => s === 'saved' ? 'idle' : s), 2000);
       return;
     }
 
@@ -1275,17 +1323,20 @@ const validateForSave = useCallback(() => {
     autoSaveTimer.current = setTimeout(async () => {
       try {
         setAutoSaveStatus('saving');
-        await saveInvoiceToDB(true);
+        await saveInvoiceToDB(true, {}, { autoSave: true });
         setAutoSaveStatus('saved');
         isDirty.current = false; // successful save clears dirty
-        setTimeout(() => setAutoSaveStatus(s => s === 'saved' ? 'idle' : s), 2000);
+        if (autoSaveIdleTimer.current) clearTimeout(autoSaveIdleTimer.current);
+        autoSaveIdleTimer.current = setTimeout(() => setAutoSaveStatus(s => s === 'saved' ? 'idle' : s), 2000);
       } catch (err) {
         console.error('Auto-save failed:', err);
         setAutoSaveStatus('idle');
       }
     }, 2000);
 
-    return () => { if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current); };
+    return () => {
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    };
   }, [invoiceType, client, details, items, customTerms, invoiceOptions, isMeaningfulInvoice]);
 
   // Notes have their own debounce so typing in long notes does not restart
@@ -1301,7 +1352,7 @@ const validateForSave = useCallback(() => {
     const timer = setTimeout(async () => {
       try {
         setAutoSaveStatus('saving');
-        await saveInvoiceToDB(true);
+        await saveInvoiceToDB(true, {}, { autoSave: true });
         setAutoSaveStatus('saved');
         isDirty.current = false;
         setTimeout(() => setAutoSaveStatus(s => s === 'saved' ? 'idle' : s), 2000);
@@ -1358,7 +1409,7 @@ const validateForSave = useCallback(() => {
     saveDraftAndExit: async () => {
       try {
         setAutoSaveStatus('saving');
-        await saveInvoiceToDB(true, { status: 'draft' });
+        await saveInvoiceToDB(true, { status: 'draft' }, { autoSave: true });
         toast('Draft saved', 'success');
         isDirty.current = false;
         clearDraft();
@@ -1872,7 +1923,7 @@ const validateForSave = useCallback(() => {
   }, [countryTaxRates]);
 
   const getProductSuggestions = useCallback((itemId) => {
-    if (productSearch.itemId !== itemId || !productSearch.query.trim()) return [];
+    if (productSearch.itemId !== itemId || !productSearch.query.trim()) return EMPTY_SUGGESTIONS;
     const q = productSearch.query.toLowerCase();
     return products.filter(p =>
       p.name?.toLowerCase().includes(q) || p.hsn?.toLowerCase().includes(q)
@@ -1980,24 +2031,89 @@ const validateForSave = useCallback(() => {
       return next;
     });
   }, []);
-  const fillDownFrom = useCallback((id, field) => {
+  const isFieldBlank = (field, val) => {
+    if (val === undefined || val === null) return true;
+    if (field === 'rate') return val === '' || Number(val) === 0;
+    if (field === 'taxPercent' || field === 'cessPercent') return val === '';
+    return String(val).trim() === '';
+  };
+
+  const applyFillDown = useCallback((fields, { mode = 'nearest', onlyEmpty = true, sourceId = null, smartOverwriteUnitTax = false } = {}) => {
+    const fieldLabels = {
+      costCenterId: 'CostHead',
+      hsn: 'HSN/SAC',
+      unit: 'Unit',
+      taxPercent: 'GST %',
+      cessPercent: 'Cess %',
+      rate: 'Rate',
+      name: 'Description',
+    };
     const aliases = { description: 'name', taxRate: 'taxPercent', cessRate: 'cessPercent', desc: 'name' };
-    const f = aliases[field] || field;
+    const normalized = Array.from(new Set((fields || []).map(f => aliases[f] || f).filter(Boolean)));
+    if (!normalized.length) {
+      toast('Pick at least one column to fill down', 'info');
+      return;
+    }
+    let filledRows = 0;
+    let sourceMissing = false;
+    let noRowsBelow = false;
     setItems(prev => {
-      const i = prev.findIndex(x => x.id === id);
-      if (i < 0) return prev;
-      if (i === prev.length - 1) {
-        try { toast('Add another line first, then Fill down', 'info'); } catch { /* */ }
+      if (prev.length < 2) {
+        noRowsBelow = true;
         return prev;
       }
-      const val = prev[i][f];
-      if (val === undefined || val === null || val === '') {
-        try { toast(`Nothing to fill for ${f}`, 'info'); } catch { /* */ }
+      const startIdx = sourceId ? prev.findIndex(x => x.id === sourceId) : 0;
+      if (startIdx < 0 || startIdx >= prev.length - 1) {
+        noRowsBelow = true;
         return prev;
       }
-      return prev.map((row, idx) => (idx > i ? { ...row, [f]: val } : row));
+      const next = prev.map(row => ({ ...row }));
+      let anyValidSource = false;
+      for (let i = startIdx + 1; i < next.length; i++) {
+        let rowChanged = false;
+        for (const f of normalized) {
+          let srcVal;
+          if (mode === 'nearest') {
+            for (let k = i - 1; k >= startIdx; k--) {
+              if (!isFieldBlank(f, next[k][f])) { srcVal = next[k][f]; break; }
+            }
+          } else {
+            const candidate = next[startIdx][f];
+            if (!isFieldBlank(f, candidate)) srcVal = candidate;
+          }
+          if (srcVal === undefined) continue;
+          anyValidSource = true;
+          const forceField = smartOverwriteUnitTax && (f === 'unit' || f === 'taxPercent' || f === 'cessPercent');
+          if (onlyEmpty && !forceField && !isFieldBlank(f, next[i][f])) continue;
+          if (next[i][f] !== srcVal) {
+            next[i][f] = srcVal;
+            rowChanged = true;
+          }
+        }
+        if (rowChanged) filledRows++;
+      }
+      if (!anyValidSource) sourceMissing = true;
+      return filledRows > 0 ? next : prev;
     });
+    if (noRowsBelow) {
+      toast('Add another line below first, then Fill down', 'info');
+    } else if (sourceMissing) {
+      toast('Nothing entered in the source row for the selected fields', 'info');
+    } else if (filledRows > 0) {
+      toast(`Filled ${filledRows} row(s): ${normalized.map(f => fieldLabels[f] || f).join(', ')}`, 'success');
+    } else {
+      toast('No matching cells needed filling (already populated)', 'info');
+    }
   }, []);
+
+  const fillDownFromRow = useCallback((rowId) => {
+    applyFillDown(['costCenterId', 'hsn', 'unit', 'taxPercent'], {
+      mode: 'row1',
+      sourceId: rowId,
+      onlyEmpty: true,
+      smartOverwriteUnitTax: true,
+    });
+  }, [applyFillDown]);
 
   const removeItem = useCallback((id) => {
     // Uses functional setState so the useCallback dep can stay empty —
@@ -2301,7 +2417,8 @@ const validateForSave = useCallback(() => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const saveInvoiceToDB = async (skipStockDeduction = false, extraPatch = {}) => {
+  const saveInvoiceToDB = async (skipStockDeduction = false, extraPatch = {}, opts = {}) => {
+    const isAutoSave = !!opts?.autoSave;
     // Lazy counter reservation: if this is a NEW bill (no editingBill) and
     // the invoice number is still the peeked value, do the atomic increment
     // now. This means a mounted-but-cancelled form doesn't burn a counter
@@ -2630,8 +2747,18 @@ const validateForSave = useCallback(() => {
     // ===== END CEILING CHECK =====
 
     let savedBillRef = bill;
+    let savedRes = null;
     try {
-      await saveBill(bill, { overwrite: shouldOverwrite, force: !formLocked && shouldOverwrite });
+      savedRes = await saveBill(bill, { overwrite: shouldOverwrite, force: !formLocked && shouldOverwrite, autoSave: isAutoSave });
+      if (savedRes && savedRes.revisionCode != null) {
+        savedBillRef.revisionNumber = savedRes.revisionNumber;
+        savedBillRef.revisionCode = savedRes.revisionCode;
+        setDetails(prev => (
+          prev.revisionCode === savedRes.revisionCode && prev.revisionNumber === savedRes.revisionNumber
+            ? prev
+            : { ...prev, revisionNumber: savedRes.revisionNumber, revisionCode: savedRes.revisionCode }
+        ));
+      }
     } catch (err) {
       if (err?.status === 409) {
         if (!editingBill && !shouldOverwrite) {
@@ -4127,6 +4254,12 @@ const printInvoiceViaIframe = async () => {
     toast('E-Way Bill JSON downloaded', 'success');
   };
 
+  const previewSnapshot = useMemo(() => ({
+    profile, client, details, items, totals, invoiceType,
+    customTerms, customNotes, extraSections, options: invoiceOptions,
+  }), [profile, client, details, items, totals, invoiceType, customTerms, customNotes, extraSections, invoiceOptions]);
+  const deferredPreview = useDeferredValue(previewSnapshot);
+
   return (
     <div className="ig-premium-form generator-container sd-inv-form">
       <style>{IG_FOCUS_STYLE + `
@@ -5299,25 +5432,103 @@ const printInvoiceViaIframe = async () => {
                   <span style={{ fontWeight: 500 }}>Prices include tax (saved bill)</span>
                 </label>
               )}
-            <div className="flex gap-1 flex-wrap" style={{ alignItems: 'center', justifyContent: 'flex-end', margin: 0 }}>
+            <div className="flex gap-1 flex-wrap" style={{ alignItems: 'center', justifyContent: 'flex-end', margin: 0, position: 'relative' }}>
               <button type="button" className="btn btn-secondary" title="Add line item" onClick={addItem} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><Plus size={16} /></button>
               <button type="button" className="btn btn-secondary" title="Duplicate last row" onClick={() => items.length && duplicateItem(items[items.length-1].id)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><Copy size={16} /></button>
               <span style={{ width: 1, height: 22, background: 'var(--border-color, #e2e8f0)', margin: '0 2px' }} />
-              <button type="button" className="btn btn-secondary" title="Fill down HSN/SAC from first row" onClick={() => items.length && fillDownFrom(items[0].id, 'hsn')} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><ArrowDown size={14} /><span style={{ fontSize: 10, fontWeight: 700 }}>SAC</span></button>
-              <button type="button" className="btn btn-secondary" title="Fill down Unit from first row" onClick={() => items.length && fillDownFrom(items[0].id, 'unit')} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><ArrowDown size={14} /><span style={{ fontSize: 10, fontWeight: 700 }}>Unit</span></button>
-              <button type="button" className="btn btn-secondary" title="Fill down Tax % from first row" onClick={() => items.length && fillDownFrom(items[0].id, 'taxRate')} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><ArrowDown size={14} /><span style={{ fontSize: 10, fontWeight: 700 }}>Tax</span></button>
-              <button type="button" className="btn btn-secondary" title="Fill down Rate from first row" onClick={() => items.length && fillDownFrom(items[0].id, 'rate')} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><ArrowDown size={14} /><span style={{ fontSize: 10, fontWeight: 700 }}>Rate</span></button>
-              <button type="button" className="btn btn-secondary" title="Fill down Description from first row" onClick={() => items.length && fillDownFrom(items[0].id, 'name')} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><ArrowDown size={14} /><span style={{ fontSize: 10, fontWeight: 700 }}>Desc</span></button>
-              <button type="button" className="btn btn-secondary" title="Fill down all columns from first row" onClick={() => {
-                if (!items.length) return;
-                ['name','hsn','unit','taxPercent','rate','discount','cessPercent','costCenterId'].forEach(f => fillDownFrom(items[0].id, f));
-                toast('Filled down all columns from first row', 'success');
-              }} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '0.4rem 0.55rem', minWidth: 36 }}><Layers size={16} /></button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                title="Fill down repeatable fields (CostHead, HSN/SAC, Unit, GST %) without overwriting existing lines"
+                onClick={() => setShowFillDown(v => !v)}
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, padding: '0.4rem 0.65rem', fontSize: 12, fontWeight: 600 }}
+              >
+                <ArrowDown size={14} /> Fill down
+              </button>
+              {showFillDown && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 6px)',
+                    right: 0,
+                    zIndex: 55,
+                    width: 280,
+                    padding: '0.75rem',
+                    borderRadius: 10,
+                    background: 'var(--card, var(--surface, #fff))',
+                    border: '1px solid var(--border, #e2e8f0)',
+                    boxShadow: '0 14px 34px rgba(15,23,42,0.16)',
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
+                    Fill down columns
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 10px', marginBottom: 8 }}>
+                    {[
+                      ['costCenterId', 'CostHead'],
+                      ['hsn', 'HSN / SAC'],
+                      ['unit', 'Unit'],
+                      ['taxPercent', 'GST %'],
+                      ...(showGST && invoiceOptions.showCess ? [['cessPercent', 'Cess %']] : []),
+                      ['rate', 'Rate'],
+                      ['name', 'Description'],
+                    ].map(([key, label]) => (
+                      <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={!!fillDownFields[key]}
+                          onChange={e => setFillDownFields(prev => ({ ...prev, [key]: e.target.checked }))}
+                          style={{ accentColor: 'var(--primary)' }}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div style={{ marginBottom: 8 }}>
+                    <label style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)', marginBottom: 3 }}>Copy source</label>
+                    <select
+                      className="form-input"
+                      value={fillDownMode}
+                      onChange={e => setFillDownMode(e.target.value)}
+                      style={{ width: '100%', padding: '0.3rem 0.5rem', fontSize: 12 }}
+                    >
+                      <option value="nearest">Nearest row above (Excel style)</option>
+                      <option value="row1">Always from Row 1</option>
+                    </select>
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', marginBottom: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={fillDownOnlyEmpty}
+                      onChange={e => setFillDownOnlyEmpty(e.target.checked)}
+                      style={{ accentColor: 'var(--primary)' }}
+                    />
+                    <span>Only fill empty cells (safe)</span>
+                  </label>
+                  <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.35 }}>
+                    Tip: You can also click <strong>↓</strong> on any row to copy its CostHead, HSN/SAC, Unit &amp; GST % to rows below. Uncheck &ldquo;Only fill empty&rdquo; to overwrite defaults.
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowFillDown(false)}>Close</button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        const selected = Object.entries(fillDownFields).filter(([, on]) => on).map(([k]) => k);
+                        applyFillDown(selected, { mode: fillDownMode, onlyEmpty: fillDownOnlyEmpty });
+                        setShowFillDown(false);
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
               </div>
             </div>
             
-            <div className="line-items-header sd-line-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,2.8fr) minmax(88px,0.95fr) minmax(72px,0.85fr) minmax(52px,0.55fr) minmax(56px,0.6fr) minmax(72px,0.8fr) minmax(72px,0.8fr) minmax(64px,0.7fr) minmax(56px,0.55fr) auto', gap: 6, fontSize: '0.72rem', fontWeight: 700, color: '#2563eb', padding: '0.35rem 0', borderBottom: '2px solid #e2e8f0', width: '100%', alignItems: 'end' }}>
+            <div className="line-items-header sd-line-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,2.8fr) minmax(88px,0.95fr) minmax(72px,0.85fr) minmax(52px,0.55fr) minmax(56px,0.6fr) minmax(72px,0.8fr) minmax(72px,0.8fr) minmax(64px,0.7fr) 68px', gap: 6, fontSize: '0.72rem', fontWeight: 700, color: '#2563eb', padding: '0.35rem 0', borderBottom: '2px solid #e2e8f0', width: '100%', alignItems: 'end' }}>
               <span>Description</span>
               <span>CostHead</span>
               <span>SAC</span>
@@ -5338,7 +5549,7 @@ const printInvoiceViaIframe = async () => {
                 taxLabel={taxLabel}
                 units={units} 
 				costCenters={costCentersList}
-                countryTaxRates={(Array.isArray(countryTaxRates) && countryTaxRates.length) ? countryTaxRates : [0, 5, 12, 18, 28, 40]}
+                countryTaxRates={(Array.isArray(countryTaxRates) && countryTaxRates.length) ? countryTaxRates : DEFAULT_TAX_RATES}
                 filterUnitsByMode={filterUnitsByMode}
                 invoiceMode={invoiceOptions.invoiceMode}
                 currency={invoiceOptions.currency}
@@ -5351,6 +5562,7 @@ const printInvoiceViaIframe = async () => {
                 onAddCustomSac={handleAddCustomSac}
                 onRemoveCustomUnit={handleRemoveCustomUnit}
                 onRemove={removeItem}
+                onFillDownRow={fillDownFromRow}
                 clampNonNeg={clampNonNeg}
                 isLastRow={idx === items.length - 1}
                 onAddRow={addItem}
@@ -5702,9 +5914,9 @@ const printInvoiceViaIframe = async () => {
               transform: `scale(${previewZoom / 100})`,
               transformOrigin: 'top left',
             }}>
-              <InvoicePreview ref={printRef} profile={profile} client={client} details={details}
-                items={items} totals={totals} invoiceType={invoiceType} customTerms={customTerms}
-                customNotes={customNotes} extraSections={extraSections} options={invoiceOptions} />
+              <InvoicePreview ref={printRef} profile={deferredPreview.profile} client={deferredPreview.client} details={deferredPreview.details}
+                items={deferredPreview.items} totals={deferredPreview.totals} invoiceType={deferredPreview.invoiceType} customTerms={deferredPreview.customTerms}
+                customNotes={deferredPreview.customNotes} extraSections={deferredPreview.extraSections} options={deferredPreview.options} />
             </div>
           </div>
         </div>

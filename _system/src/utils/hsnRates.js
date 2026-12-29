@@ -160,3 +160,26 @@ export function suggestGstRate(hsnOrSac) {
 
   return null;
 }
+
+/** Date of the GST 2.0 rate rationalization reform (12% / 28% largely moved to 5% / 18% / 40%). */
+export const GST_RATE_REFORM_DATE = '2025-09-22';
+
+/**
+ * Date-aware HSN/SAC rate suggestion helper.
+ * Preserves legacy 12% / 28% suggestions for pre-reform documents and adds a
+ * warning note on newer documents so users confirm against the current CBIC schedule.
+ */
+export function suggestGstRateForDate(hsnOrSac, docDate) {
+  const base = suggestGstRate(hsnOrSac);
+  if (!base) return null;
+  const iso = String(docDate || '').slice(0, 10);
+  const isPostReform = !iso || iso >= GST_RATE_REFORM_DATE;
+  if (isPostReform && (base.rate === 12 || base.rate === 28)) {
+    return {
+      ...base,
+      legacyRate: true,
+      note: `Legacy ${base.rate}% rate — verify post-${GST_RATE_REFORM_DATE} CBIC slab (commonly 5%, 18%, or 40%)`,
+    };
+  }
+  return { ...base, legacyRate: false, note: '' };
+}

@@ -296,32 +296,35 @@ export const getNextInvoiceNumber = async (prefix = 'INV', { peek = false, expli
 // bill (edit flow, bulk-status change, auto-fire re-process). Default is
 // to refuse silent overwrites — server returns 409 with an actionable
 // message that the UI can show as "Invoice number already exists".
-export const saveBill = async (bill, { overwrite = false, force = false } = {}) => {
+export const saveBill = async (bill, { overwrite = false, force = false, autoSave = false } = {}) => {
   const params = [];
   if (overwrite) params.push('overwrite=1');
   if (force) params.push('force=1');
+  if (autoSave) params.push('autosave=1');
   const qs = params.length ? ('?' + params.join('&')) : '';
   if (!bill.id) {
     bill.id = 'bill_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
   const saved = await apiFetch(`${API}/bills${qs}`, { method: 'POST', body: JSON.stringify(bill) });
-  try {
-    {
-      const st = String(bill?.status || '').toLowerCase();
-      const isCancel = st === 'cancelled' || st === 'canceled';
-      await logActivity({
-        entityType: 'invoice',
-        entityId: bill?.invoiceNumber || bill?.id || saved?.id,
-        action: isCancel ? 'cancel' : (overwrite ? 'update' : 'create'),
-        diff: {
-          invoiceNumber: bill?.invoiceNumber,
-          totalAmount: bill?.totalAmount,
-          status: bill?.status,
-          invoiceType: bill?.invoiceType || bill?.data?.invoiceType,
-        },
-      });
-    }
-  } catch { /* ignore */ }
+  if (!autoSave) {
+    try {
+      {
+        const st = String(bill?.status || '').toLowerCase();
+        const isCancel = st === 'cancelled' || st === 'canceled';
+        await logActivity({
+          entityType: 'invoice',
+          entityId: bill?.invoiceNumber || bill?.id || saved?.id,
+          action: isCancel ? 'cancel' : (overwrite ? 'update' : 'create'),
+          diff: {
+            invoiceNumber: bill?.invoiceNumber,
+            totalAmount: bill?.totalAmount,
+            status: bill?.status,
+            invoiceType: bill?.invoiceType || bill?.data?.invoiceType,
+          },
+        });
+      }
+    } catch { /* ignore */ }
+  }
   return saved;
 };
 

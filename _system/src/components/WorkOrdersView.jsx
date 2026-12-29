@@ -1048,21 +1048,40 @@ ${vars.companyName}`,
             <div className="wo-dossier-content">
             {(() => {
               const u = calcWOUsage(dossierWo, bills, purchaseOrders, purchases, expenses);
+              const linkedPurPaid = (purchases || [])
+                .filter(p => p.workOrderId === dossierWo.id || p.workOrderId === dossierWo.woNumber)
+                .reduce((s, p) => {
+                  const tot = Number(p.totalAmount || p.totals?.finalTotal) || 0;
+                  const st = String(p.paymentStatus || p.status || '').toLowerCase();
+                  if (st === 'paid') return s + tot;
+                  if (st === 'partial') return s + (Number(p.paidAmount) || 0);
+                  return s;
+                }, 0);
+              const totalPaidOut = +(linkedPurPaid + (u.expenseCost || u.expenses || 0)).toFixed(2);
+              const budgetVal = Number(dossierWo.approvedBudget || dossierWo.budget || 0);
+              const collectedAmt = (bills || [])
+                .filter(b => b.status !== 'cancelled' && (b.workOrderId === dossierWo.id || (dossierWo.woNumber && (b.data?.details?.workOrderNo || b.workOrderNo) === dossierWo.woNumber)))
+                .reduce((s, b) => s + (Number(b.paidAmount) || 0), 0);
+              const collectionPct = u.billedAmount > 0 ? Math.min(100, Math.round((collectedAmt / u.billedAmount) * 100)) : 0;
               return (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))', gap: 10, margin: '0 0 16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(132px,1fr))', gap: 10, margin: '0 0 16px' }}>
                   {[
-                    ['Budget', Number(dossierWo.approvedBudget || dossierWo.budget || 0)],
+                    ['Budget', budgetVal],
                     ['Billed', u.billedAmount],
+                    ['Remaining', Math.max(0, budgetVal - u.billedAmount)],
+                    ['Collected', collectedAmt],
                     ['Open PO', u.openPO || 0],
                     ['Purchases', u.purchaseCost || u.purchases || 0],
                     ['Expenses', u.expenseCost || u.expenses || 0],
-                    ['Margin', u.margin ?? u.projectedProfit],
+                    ['Paid Out', totalPaidOut],
+                    ['Actual Margin', u.margin ?? u.projectedProfit],
                   ].map(([lab, val]) => (
                     <div key={lab} className="wo-dossier-kpi">
                       <div className="wo-dossier-kpi-label">{lab}</div>
-                      <div className="wo-dossier-kpi-value" style={{ color: lab === 'Margin' && val < 0 ? '#dc2626' : undefined }}>
+                      <div className="wo-dossier-kpi-value" style={{ color: lab === 'Actual Margin' && val < 0 ? '#dc2626' : undefined }}>
                         {formatCurrency(val)}
-                        {lab === 'Margin' && u.marginPct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.marginPct}%</span> : null}
+                        {lab === 'Actual Margin' && u.marginPct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.marginPct}%</span> : null}
+                        {lab === 'Collected' && u.billedAmount > 0 ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {collectionPct}%</span> : null}
                       </div>
                     </div>
                   ))}
@@ -1134,15 +1153,20 @@ ${vars.companyName}`,
             )}
             {dossierTab === 'purchases' && (
               <div className="wo-dossier-table-wrap"><table className="data-table dossier-dense-table" style={{ width: '100%', tableLayout: 'fixed', fontSize: '0.78rem' }}>
-                <thead><tr><th>Bill</th><th>Vendor</th><th>GSTIN</th><th>Taxable</th><th>Total</th></tr></thead>
+                <thead><tr><th>Bill</th><th>Vendor</th><th>Status</th><th>Total</th><th>Paid</th></tr></thead>
                 <tbody>
-                  {(purchases || []).filter(p => p.workOrderId === dossierWo.id || p.workOrderId === dossierWo.woNumber).map(p => (
+                  {(purchases || []).filter(p => p.workOrderId === dossierWo.id || p.workOrderId === dossierWo.woNumber).map(p => {
+                    const tot = Number(p.totalAmount || p.totals?.finalTotal) || 0;
+                    const st = String(p.paymentStatus || p.status || 'Unpaid');
+                    const paid = st.toLowerCase() === 'paid' ? tot : (st.toLowerCase() === 'partial' ? (Number(p.paidAmount) || 0) : 0);
+                    return (
                     <tr key={p.id}>
-                      <td>{p.invoiceNumber}</td><td>{p.supplierName}</td><td>{p.supplierGstin}</td>
-                      <td className="text-end">{formatCurrency(p.totals?.taxable)}</td>
-                      <td className="text-end">{formatCurrency(p.totalAmount || p.totals?.finalTotal)}</td>
+                      <td>{p.invoiceNumber}</td><td>{p.supplierName}</td><td>{st}</td>
+                      <td className="text-end">{formatCurrency(tot)}</td>
+                      <td className="text-end">{formatCurrency(paid)}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {(purchases || []).filter(p => p.workOrderId === dossierWo.id || p.workOrderId === dossierWo.woNumber).length === 0 && <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>No vendor purchases linked to this work order</td></tr>}
                 </tbody>
               </table></div>

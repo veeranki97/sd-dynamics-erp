@@ -10,10 +10,11 @@ import { toast } from './Toast';
 
 const TEMPLATES = [
   { id: 'invoice', label: 'Standard' },
+  { id: 'quote_new', label: 'Quotation (First Send)' },
+  { id: 'followup', label: 'Quote Follow-up' },
   { id: 'reminder', label: 'Gentle Reminder' },
   { id: 'overdue', label: 'Overdue Notice' },
   { id: 'paid', label: 'Thank You (Paid)' },
-  { id: 'followup', label: 'Quote Follow-up' },
 ];
 
 function fmtDate(raw) {
@@ -26,23 +27,35 @@ function fmtDate(raw) {
 function buildTemplate({ templateId, channel, docLabel, docNumber, docDate, dueDate, clientName, businessName, totalStr, paidStr, dueStr, isPaid, isPartial, includeStatus, includeUpi, upiId }) {
   const isWa = channel === 'whatsapp';
   const b = (s) => (isWa ? `*${s}*` : s);
-  const greeting = `Dear ${clientName || 'Sir/Madam'},`;
+  const greeting = `Dear ${clientName || 'Team'},`;
   const lines = [];
 
-  if (templateId === 'paid' || (templateId === 'invoice' && isPaid)) {
+  if (templateId === 'quote_new') {
     lines.push(
       greeting,
+      '',
+      `Greetings from ${businessName || 'us'}!`,
+      '',
+      `Please find enclosed our ${docLabel} ${b(docNumber)}${docDate ? ` dated ${docDate}` : ''} for a total value of ${b(totalStr)}.`,
+      '',
+      'Kindly review the enclosed quotation and let us know if you require any clarifications. We look forward to your valued order.',
+    );
+  } else if (templateId === 'paid' || (templateId === 'invoice' && isPaid)) {
+    lines.push(
+      greeting,
+      '',
+      `Greetings from ${businessName || 'us'}!`,
       '',
       `Thank you for your payment of ${b(paidStr || totalStr)} towards ${docLabel} ${b(docNumber)}${docDate ? ` dated ${docDate}` : ''}.`,
       includeStatus ? `Status: ${b('FULLY PAID ✓')}` : '',
       '',
-      `Please find your receipt/invoice PDF attached for your records.`,
+      `Please find enclosed your receipt/invoice PDF for your records.`,
     );
   } else if (templateId === 'reminder') {
     lines.push(
       greeting,
       '',
-      `This is a gentle reminder regarding ${docLabel} ${b(docNumber)}${dueDate ? ` (due on ${dueDate})` : ''}.`,
+      `Greetings! This is a gentle reminder regarding ${docLabel} ${b(docNumber)}${dueDate ? ` (due on ${dueDate})` : ''}.`,
       `Total: ${totalStr}${isPartial ? ` · Paid: ${paidStr}` : ''}`,
       `${b(`Balance Due: ${dueStr}`)}`,
       '',
@@ -52,7 +65,7 @@ function buildTemplate({ templateId, channel, docLabel, docNumber, docDate, dueD
     lines.push(
       greeting,
       '',
-      `Our records show that ${docLabel} ${b(docNumber)} for ${b(dueStr)}${dueDate ? ` was due on ${dueDate}` : ''} and remains pending.`,
+      `Greetings! Our records show that ${docLabel} ${b(docNumber)} for ${b(dueStr)}${dueDate ? ` was due on ${dueDate}` : ''} and remains pending.`,
       isPartial ? `Total: ${totalStr} · Paid: ${paidStr} · ${b(`Outstanding: ${dueStr}`)}` : '',
       '',
       'We request you to kindly prioritize clearing this overdue balance and share the payment reference once done.',
@@ -61,14 +74,16 @@ function buildTemplate({ templateId, channel, docLabel, docNumber, docDate, dueD
     lines.push(
       greeting,
       '',
-      `Following up on ${docLabel} ${b(docNumber)}${docDate ? ` dated ${docDate}` : ''} for ${b(totalStr)}.`,
+      `Greetings! Following up on ${docLabel} ${b(docNumber)}${docDate ? ` dated ${docDate}` : ''} for ${b(totalStr)}.`,
       'Please let us know if you need any clarifications or revisions — we would be happy to assist.',
     );
   } else {
     lines.push(
       greeting,
       '',
-      `Please find ${docLabel} ${b(docNumber)}${docDate ? ` dated ${docDate}` : ''} from ${businessName || 'us'}.`,
+      `Greetings from ${businessName || 'us'}!`,
+      '',
+      `Please find enclosed ${docLabel} ${b(docNumber)}${docDate ? ` dated ${docDate}` : ''}.`,
       `Total Amount: ${b(totalStr)}${dueDate && !isPaid ? ` · Due: ${dueDate}` : ''}`,
       includeStatus
         ? (isPaid ? `Status: ${b('FULLY PAID ✓')}` : (isPartial ? `Paid: ${paidStr} · ${b(`Balance Due: ${dueStr}`)}` : `${b(`Amount Due: ${dueStr}`)}`))
@@ -76,13 +91,14 @@ function buildTemplate({ templateId, channel, docLabel, docNumber, docDate, dueD
     );
   }
 
-  if (includeUpi && upiId && !isPaid && templateId !== 'followup' && templateId !== 'paid') {
+  if (includeUpi && upiId && !isPaid && templateId !== 'followup' && templateId !== 'quote_new' && templateId !== 'paid') {
     lines.push('', `Pay via UPI: ${b(upiId)}`);
   }
   lines.push('', `Warm regards,`, businessName || 'SD Dynamics');
 
   const subjectMap = {
     invoice: `${docLabel} ${docNumber} from ${businessName || 'SD Dynamics'}`,
+    quote_new: `${docLabel} ${docNumber} — ${businessName || 'SD Dynamics'}`,
     reminder: `Payment Reminder: ${docLabel} ${docNumber} (${dueStr} due)`,
     overdue: `Overdue Notice: ${docLabel} ${docNumber} — Action Requested`,
     paid: `Payment Received — Thank You (${docLabel} ${docNumber})`,

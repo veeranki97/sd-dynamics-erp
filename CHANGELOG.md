@@ -1,8 +1,42 @@
-# Changelog — SD Dynamics V.10
+# Changelog — SD Dynamics ERP
 
 Notable changes to SD Dynamics are documented here. Versions follow [Semantic Versioning](https://semver.org/); the format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-[⬇ Download the latest release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest) · [📦 All releases](https://github.com/veeranki97/SD-Dynamics-V.10/releases) · [📖 User guide](_system/docs/USER_GUIDE.md)
+[⬇ Download the latest release](https://github.com/veeranki97/sd-dynamics-erp/releases/latest) · [📦 All releases](https://github.com/veeranki97/sd-dynamics-erp/releases) · [📖 User guide](_system/docs/USER_GUIDE.md)
+
+---
+
+## [v2.5.18] — 2026-12-29
+
+Comprehensive audit-hardening release addressing all P0 hotfixes, P1 security controls, payroll/GST compliance fixes, MSME 43B(h) ageing, enhanced Work Order profitability KPIs, and full encrypted backup restore.
+
+### Fixed (P0 Critical)
+
+- **Payroll processing crash (`server.js`):** Fixed undefined `existingFile` in `POST /api/hrm/payroll/process` (now writes safely to `data/hrm/payroll/<key>.json` and blocks overwriting locked months).
+- **Overtime calculation (`server.js`):** Corrected formula from daily rate per hour (`basic / 26 * 1.5`) to statutory hourly rate (`basic / 26 / hoursPerDay * otMultiplier`, defaults `8` hrs/day, `2×`).
+- **4 crashing UI/PDF references:** Fixed `Dashboard.jsx` (`handleStatusChange` → `changeStatus`), `ReceiptVoucher.jsx` (imported `promptAction`), `ClientsView.jsx` (`profile` → `profileForStatement || {}`), and `utils/printSettings.js` (imported `getCountryConfig`).
+- **PIN & SMTP preserved on import/restore (`server.js`):** `/api/import` and encrypted restore now merge `meta.json` and always preserve live `appLock`, `smtp`, and `sessionSecret`.
+- **Complete Backup / Export / Restore (`server.js`, `SettingsView.jsx`):** Added HRM collections (`employees`, `attendance`, `payroll`, `leave`, `settings`) to `/api/export`, `/api/import`, and AES-256-GCM `.sdbak.enc` export, plus new `POST /api/backups/restore-encrypted` endpoint and UI button.
+- **Installer & updater URLs (`install.ps1`, `_system/update-windows.ps1`):** Updated from old `SD-Dynamics-V.10` URLs to `veeranki97/sd-dynamics-erp` and dynamic latest-release ZIP resolution.
+- **Period lock enforcement (`server.js`):** Enforced `assertPeriodNotLocked` on bill delete, expense delete, receipt create/reverse/delete.
+- **Quotation revisions & Invoice Editor (`InvoiceGenerator.jsx`, `InvoicePreview.jsx`, `store.js`, `server.js`):** Manual-save-only `R0/R1/R2…` revisions (background auto-saves no longer bump revisions), flicker-free deferred preview with debounced QR/SHA-256, smart `Fill down` popover + per-row `↓`, and single-line action button alignment.
+
+### Security & Controls (P1)
+
+- **Windows DPAPI SMTP encryption (`src/utils/secretStore.js`, `mailRoutes.js`):** Encrypts SMTP passwords at rest (`dpapi:v1:`), migrates legacy plaintext transparently, blocks credential redirection on host/port/user change without re-entering password, and enforces TLS `rejectUnauthorized: true`.
+- **LAN access requires PIN (`server.js`):** `set-lan-access` and startup bind refuse non-localhost exposure without an active PIN lock.
+- **Uniform PIN rate limiter (`server.js`):** Applied the 5-attempt limiter and active-session check to `/api/app-lock/set` and `/api/app-lock/disable`.
+- **Offline ZIP update hardening (`server.js`):** Restricted `/api/control-panel/update-from-zip` to localhost-only with optional `expectedSha256` verification.
+- **Release version guard (`build-exe.mjs`, `.github/workflows/release-update-zip.yml`):** Fails fast if `package.json`, `SD-Dynamics-Setup.iss`, Git tag, and installer filename diverge.
+
+### Added & Improved (P2–P4)
+
+- **Payroll statutory polish (`server.js`):** ESI eligibility tested on monthly wage rate (excl. OT), per-employee PF full-wage option (`pfOnFullWages`), and wired `calculateProfessionalTax` + LWF into payroll runs.
+- **Input validation & routing (`server.js`):** Rejects negative/NaN expense and receipt amounts; moved `GET /api/gsp/last` above the SPA catch-all.
+- **Date-effective GST helper (`src/utils/hsnRates.js`):** Added `suggestGstRateForDate` flagging legacy 12% / 28% suggestions post-22 Sep 2025.
+- **MSME 45-day / Sec 43B(h) Ageing (`src/utils/msmeAgeing.js`, `PurchaseBills.jsx`):** Live alert strip for bills approaching (31–45d) or exceeding 45 days unpaid.
+- **Enhanced Project Profitability (`WorkOrdersView.jsx`):** Added `Remaining`, `Collected %`, and `Actual Margin` KPIs alongside `Paid Out` and `Open PO`.
+- **User Guide & Docs:** Updated in-app User Guide, PDF export branding, `USER_GUIDE.md`, `SECURITY.md`, and `CONTRIBUTING.md` for `sd-dynamics-erp`.
 
 ---
 
@@ -123,7 +157,7 @@ Latest published release. Includes ERP data exchange, accounting integrity, docu
 - Invoice, purchase-bill, and General Ledger PDFs have improved page continuation, wrapping, column spacing, and readable output. Purchase Orders offer separate Download PDF and browser-print actions.
 - GSP forwarding uses an explicit host allowlist by default; logout rotates the session signing secret so prior durable sessions are revoked.
 
-See the [v2.5.5 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.5) and [changes since v2.5.4](https://github.com/veeranki97/SD-Dynamics-V.10/compare/v2.5.4...v2.5.5).
+See the [v2.5.5 release](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.5.5) and [changes since v2.5.4](https://github.com/veeranki97/sd-dynamics-erp/compare/v2.5.4...v2.5.5).
 
 ## [v2.5.4] — 2026-11-24
 
@@ -131,7 +165,7 @@ See the [v2.5.5 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases
 
 - Updated `fast-uri` and `serialize-javascript` in the release-template dependency tree; see the release and dependency-update pull requests for package details.
 
-See the [v2.5.4 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.4).
+See the [v2.5.4 release](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.5.4).
 
 ## [v2.5.3] — 2026-11-02
 
@@ -150,7 +184,7 @@ Includes workflow and usability improvements across HRMS, cash book, and invoici
 - Invoice line-item reordering by drag and drop, amount-in-words output in the selected currency, and estimated gross margin display when item cost data is available.
 - HRMS layout and report refinements, product matching, and invoice/client state handling when converting work orders.
 
-See the [v2.5.3 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.3).
+See the [v2.5.3 release](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.5.3).
 
 ## [v2.5.2] — 2026-10-28
 
@@ -159,7 +193,7 @@ See the [v2.5.3 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases
 - Updated dependency copies in the release tree, including `body-parser`, `fast-uri`, and `serialize-javascript`, to incorporate upstream fixes and maintenance updates.
 - Updated `body-parser` to 2.4.0 and `fast-uri` to 3.1.9; these upstream releases include security fixes. Updated `serialize-javascript` to 7.1.4.
 
-See the [v2.5.2 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.2) and the [merged dependency updates](https://github.com/veeranki97/SD-Dynamics-V.10/pulls?q=is%3Apr+is%3Amerged+dependabot).
+See the [v2.5.2 release](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.5.2) and the [merged dependency updates](https://github.com/veeranki97/sd-dynamics-erp/pulls?q=is%3Apr+is%3Amerged+dependabot).
 
 ## [v2.5.1] — 2026-10-24
 
@@ -169,17 +203,17 @@ See the [v2.5.2 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases
 - Improved sidebar navigation styling, active states, and keyboard focus visibility.
 - Respected reduced-motion preferences in the updated dashboard styling.
 
-See the [v2.5.1 release](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.1) and [PR #18](https://github.com/veeranki97/SD-Dynamics-V.10/pull/18).
+See the [v2.5.1 release](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.5.1) and [PR #18](https://github.com/veeranki97/sd-dynamics-erp/pull/18).
 
 ## [v2.5.0] — 2026-10-23
 
 ### Maintenance
 
-- Published the v2.5.0 release. The release notes describe a set of fixes but do not enumerate them; see the [release page](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.5.0) for its full changelog.
+- Published the v2.5.0 release. The release notes describe a set of fixes but do not enumerate them; see the [release page](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.5.0) for its full changelog.
 
 ## [v2.4.9] — 2026-10-19
 
-- Published the v2.4.9 release. See the [release page](https://github.com/veeranki97/SD-Dynamics-V.10/releases/tag/v2.4.9).
+- Published the v2.4.9 release. See the [release page](https://github.com/veeranki97/sd-dynamics-erp/releases/tag/v2.4.9).
 
 ## [v2.4.0] — 2026-10-19
 
@@ -236,9 +270,9 @@ SQLite and JSON migration/mirroring support were introduced in v2.3.8. Keep back
 
 ## Release and version notes
 
-- The latest published version documented here is **v2.5.5**. Check [GitHub Releases](https://github.com/veeranki97/SD-Dynamics-V.10/releases) for newer releases before relying on this document for version-specific guidance.
+- The latest published version documented here is **v2.5.5**. Check [GitHub Releases](https://github.com/veeranki97/sd-dynamics-erp/releases) for newer releases before relying on this document for version-specific guidance.
 - See [README installation instructions](README.md#download-and-install) for installing and updating the app.
-- Earlier notes and planned-feature lists from the former v2.3.8-era changelog have been condensed because their roadmap status may have changed. Check the current [issues](https://github.com/veeranki97/SD-Dynamics-V.10/issues) for planned work.
+- Earlier notes and planned-feature lists from the former v2.3.8-era changelog have been condensed because their roadmap status may have changed. Check the current [issues](https://github.com/veeranki97/sd-dynamics-erp/issues) for planned work.
 - Security issues should be reported using [SECURITY.md](SECURITY.md), not as public issues.
 
 ---

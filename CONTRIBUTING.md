@@ -1,6 +1,6 @@
-# Contributing to SD Dynamics V.10
+# Contributing to SD Dynamics ERP
 
-Thank you for your interest in contributing to **SD Dynamics V.10**!
+Thank you for your interest in contributing to **SD Dynamics ERP**!
 
 SD Dynamics is an open-source, offline-first GST billing and business ERP application built for Indian SMEs, contractors, service providers and project-based businesses.
 
@@ -8,7 +8,7 @@ We welcome contributions from developers, beginners, testers, accountants, desig
 
 You do not need to be an experienced developer to contribute. Improving documentation, reporting bugs, testing features and suggesting improvements are equally valuable.
 
-- **Repository:** https://github.com/veeranki97/SD-Dynamics-V.10
+- **Repository:** https://github.com/veeranki97/sd-dynamics-erp
 - **License:** MIT
 - **Frontend:** React + Vite
 - **Backend:** Node.js + Express
@@ -48,7 +48,7 @@ https://github.com/signup
 
 Visit the repository:
 
-https://github.com/veeranki97/SD-Dynamics-V.10
+https://github.com/veeranki97/sd-dynamics-erp
 
 Read the README and explore the available features.
 
@@ -62,7 +62,7 @@ You can start by:
 
 Visit:
 
-https://github.com/veeranki97/SD-Dynamics-V.10/issues
+https://github.com/veeranki97/sd-dynamics-erp/issues
 
 Look for issues marked:
 
@@ -83,7 +83,7 @@ Wait for maintainer confirmation before starting larger or potentially sensitive
 
 Your fork will be available at:
 
-`https://github.com/YOUR-USERNAME/SD-Dynamics-V.10`
+`https://github.com/YOUR-USERNAME/sd-dynamics-erp`
 
 ### Step 5: Download your fork
 
@@ -94,9 +94,9 @@ https://git-scm.com/downloads
 Open a terminal and run:
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/SD-Dynamics-V.10.git
+git clone https://github.com/YOUR-USERNAME/sd-dynamics-erp.git
 
-cd SD-Dynamics-V.10
+cd sd-dynamics-erp
 ```
 
 Replace `YOUR-USERNAME` with your GitHub username.
@@ -104,7 +104,7 @@ Replace `YOUR-USERNAME` with your GitHub username.
 ### Step 6: Connect the original repository
 
 ```bash
-git remote add upstream https://github.com/veeranki97/SD-Dynamics-V.10.git
+git remote add upstream https://github.com/veeranki97/sd-dynamics-erp.git
 
 git remote -v
 ```
@@ -145,7 +145,7 @@ git push origin docs/improve-installation-guide
 
 1. Open your fork on GitHub.
 2. Select **Compare & pull request**.
-3. Set the base repository to `veeranki97/SD-Dynamics-V.10`.
+3. Set the base repository to `veeranki97/sd-dynamics-erp`.
 4. Set the base branch to `main`.
 5. Describe your changes and testing.
 6. Submit your pull request.
@@ -208,7 +208,7 @@ Check the actual package scripts before using commands for tests or other tasks.
 The following is a simplified guide to the application.
 
 ```text
-SD-Dynamics-V.10/
+sd-dynamics-erp/
 │
 ├── README.md
 ├── CONTRIBUTING.md
@@ -467,7 +467,7 @@ Check existing issues before starting. If a task is not listed, open an issue to
 
 Use the GitHub Issues page:
 
-https://github.com/veeranki97/SD-Dynamics-V.10/issues
+https://github.com/veeranki97/sd-dynamics-erp/issues
 
 A useful bug report includes:
 
@@ -507,7 +507,7 @@ Please do not publish sensitive security vulnerabilities as public issues.
 
 Follow the responsible disclosure instructions in:
 
-https://github.com/veeranki97/SD-Dynamics-V.10/blob/main/SECURITY.md
+https://github.com/veeranki97/sd-dynamics-erp/blob/main/SECURITY.md
 
 Never include passwords, access tokens or confidential production data in a report.
 
@@ -526,8 +526,8 @@ We appreciate respectful and constructive communication.
 
 For questions, bug reports and feature discussions:
 
-- GitHub Issues: https://github.com/veeranki97/SD-Dynamics-V.10/issues
-- GitHub Discussions: https://github.com/veeranki97/SD-Dynamics-V.10/discussions
+- GitHub Issues: https://github.com/veeranki97/sd-dynamics-erp/issues
+- GitHub Discussions: https://github.com/veeranki97/sd-dynamics-erp/discussions
 
 If GitHub Discussions are not enabled, use GitHub Issues for project questions.
 
@@ -545,12 +545,12 @@ Every useful contribution matters — whether it is a code improvement, a bug re
 
 ## Thank You!
 
-Thank you for helping improve **SD Dynamics V.10**.
+Thank you for helping improve **SD Dynamics ERP**.
 
 Our goal is to build a reliable, professional, open-source business ERP that helps Indian SMEs and project-based businesses manage billing, operations, accounting and workforce administration.
 
 **Build together. Improve continuously. Keep business software accessible.**
 
-Repository: https://github.com/veeranki97/SD-Dynamics-V.10
+Repository: https://github.com/veeranki97/sd-dynamics-erp
 
 License: MIT

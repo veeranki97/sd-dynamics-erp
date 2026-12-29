@@ -17,6 +17,22 @@ function run(cmd, args, cwd = sysDir) {
   if (r.status !== 0) process.exit(r.status || 1);
 }
 
+const pkgPath = path.join(sysDir, 'package.json');
+const pkgVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
+const issText = fs.readFileSync(issPath, 'utf8');
+const issMatch = issText.match(/#define\s+MyAppVersion\s+"([^"]+)"/);
+if (!issMatch) {
+  console.error('\n[release:exe] Could not find #define MyAppVersion in installer/SD-Dynamics-Setup.iss');
+  process.exit(1);
+}
+const issVersion = issMatch[1].trim();
+if (pkgVersion !== issVersion) {
+  console.error(`\n[release:exe] VERSION MISMATCH: _system/package.json (${pkgVersion}) != installer/SD-Dynamics-Setup.iss (${issVersion})`);
+  console.error('Update both to match before building the release installer.');
+  process.exit(1);
+}
+console.log(`[release:exe] Version check OK: v${pkgVersion}`);
+
 run('npm', ['run', 'build']);
 run('npm', ['run', 'test:unit']);
 
@@ -39,4 +55,11 @@ if (fs.existsSync(portableNode)) {
 }
 
 run(`"${iscc}"`, [`"${issPath}"`], repoRoot);
-console.log('\n[release:exe] Installer build complete! Check installer/dist-exe/');
+
+const expectedExe = path.join(repoRoot, 'installer', 'dist-exe', `SD-Dynamics-Windows-Setup-${pkgVersion}.exe`);
+if (!fs.existsSync(expectedExe)) {
+  console.error(`\n[release:exe] Expected installer not produced: ${expectedExe}`);
+  process.exit(1);
+}
+const mb = (fs.statSync(expectedExe).size / (1024 * 1024)).toFixed(2);
+console.log(`\n[release:exe] Installer build complete & verified: ${path.basename(expectedExe)} (${mb} MB)`);

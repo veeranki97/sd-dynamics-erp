@@ -109,17 +109,17 @@ The goal is not simply to add more features. The goal is to make everyday busine
 
 See [all releases and full release notes](https://github.com/veeranki97/sd-dynamics-erp/releases).
 
-### Current release: **v2.5.17**
+### Current release: **v2.5.18**
 
-- Windows installer: `SD-Dynamics-Windows-Setup-2.5.17.exe`
-- In-app / offline update package: `SD-Dynamics-v2.5.17-update.zip`
+- Windows installer: `SD-Dynamics-Windows-Setup-2.5.18.exe`
+- In-app / offline update package: `SD-Dynamics-v2.5.18-update.zip`
 
 ## Installation
 
 ### Windows — recommended installer
 
 1. Open the [latest GitHub Release](https://github.com/veeranki97/sd-dynamics-erp/releases/latest).
-2. Expand **Assets** and download `SD-Dynamics-Windows-Setup-2.5.17.exe`. Do not download the automatically generated **Source code** archives as an installer.
+2. Expand **Assets** and download `SD-Dynamics-Windows-Setup-2.5.18.exe`. Do not download the automatically generated **Source code** archives as an installer.
 3. Run the setup file and follow the installation wizard. *(If Node.js LTS is not installed yet, the setup wizard will alert you and open `nodejs.org`.)*
 4. If Windows SmartScreen displays a warning, verify that you downloaded the file from this repository's official Releases page. The installer may be unsigned; do not bypass a warning if the publisher or file source is unexpected.
 5. Keep your existing business-data backup before upgrading an installation that contains live records.
@@ -243,6 +243,10 @@ Contributions are welcome — especially bug fixes, tests, documentation, access
 ## License
 
 SD Dynamics ERP is distributed under the [MIT License](LICENSE.txt).
+
+## Credits & Lineage
+
+Originally inspired by [Free GST Billing Software](https://github.com/IamRamgarhia/Free-GST-Billing-Software) by **IamRamgarhia**, and extensively re-engineered into a full-suite local ERP with double-entry Accounting, Work Orders, Purchase Orders, 3-way matching, GSTR-2B reconciliation, Letters & BDV Reports, and HRMS/Payroll.
 
 ---
 

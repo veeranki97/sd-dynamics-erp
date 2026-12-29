@@ -1,4 +1,5 @@
 import { resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
+import { computeMsmeAgeing } from '../utils/msmeAgeing';
 import { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { ShoppingCart, Plus, Edit3, Trash2, Search, X, Save, Download, Wand2, FileText, Eye } from 'lucide-react';
 import HelpButton from './HelpButton';
@@ -282,6 +283,7 @@ export default function PurchaseBills() {
       invoiceNumber: purchase.invoiceNumber || '',
       items: purchase.items && purchase.items.length > 0 ? purchase.items.map(i => ({ ...i })) : [{ ...emptyItem }],
       paymentStatus: purchase.paymentStatus || 'Unpaid',
+      paidAmount: purchase.paidAmount ?? '',
       interstate: !!purchase.interstate,
       // Detect round-off from older entries: if roundOff field exists and is
       // non-zero, treat applyRoundOff as on. Older entries without the field
@@ -289,6 +291,7 @@ export default function PurchaseBills() {
       applyRoundOff: !!purchase.applyRoundOff || (typeof purchase.roundOff === 'number' && purchase.roundOff !== 0),
       note: purchase.note || '',
       workOrderId: purchase.workOrderId || '',
+      jobCost: !!purchase.jobCost,
       costCenterId: purchase.costCenterId || '',
       site: purchase.site || '',
       linkedPO: purchase.linkedPO || '',
@@ -1053,6 +1056,40 @@ export default function PurchaseBills() {
           <div><p className="stat-label" style={{ margin: 0, fontSize: '0.7rem' }}>Entries</p><h2 className="stat-value" style={{ margin: 0, fontSize: '1.05rem' }}>{filtered.length}</h2></div>
         </div>
       </div>
+
+      {/* MSME 45-day / Section 43B(h) Payable Ageing Alert Strip */}
+      {(() => {
+        const msme = computeMsmeAgeing(filtered);
+        if (msme.overdue45Count === 0 && msme.dueSoonCount === 0) return null;
+        return (
+          <div style={{
+            display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between',
+            padding: '0.5rem 0.85rem', marginBottom: '0.5rem', borderRadius: 10,
+            background: msme.overdue45Count > 0 ? 'rgba(220,38,38,0.08)' : 'rgba(217,119,6,0.08)',
+            border: `1px solid ${msme.overdue45Count > 0 ? 'rgba(220,38,38,0.28)' : 'rgba(217,119,6,0.28)'}`,
+            fontSize: '0.78rem',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ color: msme.overdue45Count > 0 ? '#b91c1c' : '#b45309' }}>
+                MSME / Sec 43B(h) Ageing
+              </strong>
+              {msme.overdue45Count > 0 && (
+                <span style={{ color: '#b91c1c', fontWeight: 600 }}>
+                  &gt;45d overdue: {msme.overdue45Count} bill(s) ({formatCurrency(msme.buckets.over45)})
+                </span>
+              )}
+              {msme.dueSoonCount > 0 && (
+                <span style={{ color: '#b45309', fontWeight: 600 }}>
+                  31–45d due soon: {msme.dueSoonCount} bill(s) ({formatCurrency(msme.buckets.d31_45)})
+                </span>
+              )}
+            </div>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>
+              Total unpaid: {formatCurrency(msme.totalOutstanding)}
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Search + FY same line — full width work strip */}
       <div className="list-module-toolbar glass-panel" style={{ marginBottom: '0.5rem', padding: '0.45rem 0.65rem' }}>

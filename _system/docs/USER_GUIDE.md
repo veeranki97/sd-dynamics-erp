@@ -9,7 +9,8 @@ If you only have two minutes, start with [Quick Start](#2-quick-start).
 > 3. Your data lives in **`_system/data/`** (SQLite + JSON mirror). Back that folder up regularly — updates never touch it.
 
 **Product:** Offline GST billing & service/project ERP for Indian contractors, O&M, and service businesses.  
-**Repo:** https://github.com/veeranki97/SD-Dynamics-V.10  
+**Version:** v2.5.18 · **Updated:** 29 December 2026  
+**Repo:** https://github.com/veeranki97/sd-dynamics-erp  
 
 ---
 
@@ -166,9 +167,13 @@ Tax Invoice, Quotation, Proforma (PI), Credit Note, Delivery Challan (DC), Bill 
 - **Final (submitted) documents** should not change taxable values; payments and reversals still allowed.  
 - **Delivery Challan** PDFs are quantity-oriented (no rate/amount/GST on standard DC layout).  
 
-### Line tools
+### Line tools & revisions
 
-Fill-down HSN/SAC, unit, rate, tax %, description; duplicate last row — use the line toolbar.
+- **Smart Fill down:** click **Fill down** in the Line Items header to copy repeatable fields (`CostHead`, `HSN / SAC`, `Unit`, `GST %`, optional `Cess %` / `Rate` / `Description`) from **Nearest row above (Excel style)** or **Always from Row 1**, with **Only fill empty cells (safe)** checked by default. You can also click **↓** on any row to copy its `CostHead`, `HSN / SAC`, `Unit`, and `GST %` to rows below.
+- **Quotation revisions (`R0`, `R1`, `R2…`):** increment **only** when you explicitly click **Save** with commercial changes. Background auto-saves never bump revision numbers or clutter revision history.
+- **Invoices list Columns & Quick print:** click **Columns** to pick visible columns and run **Quick print** (`All shown`, `Unpaid`, `Overdue`, `Paid`).
+- **Share Document modal:** WhatsApp (desktop downloads PDF + copies caption + opens WhatsApp prefilled) and Email templates including **Quotation (First Send)**, **Standard**, **Quote Follow-up**, **Gentle Reminder**, **Overdue Notice**, and **Thank You (Paid)**.
+- **Live preview performance:** preview updates are deferred and QR/SHA-256 calculations are debounced to keep typing flicker-free.
 
 ---
 
@@ -181,7 +186,8 @@ Fill-down HSN/SAC, unit, rate, tax %, description; duplicate last row — use th
   - Opens New Purchase Order with WO, site, cost centre, lines prefilled.  
   - **After one non-cancelled PO is linked to the WO, Create PO is disabled** (same “convert once” idea as invoices).  
   - Cancelled POs do not count — Create PO becomes available again if no active linked PO remains.  
-- Dossier shows linked invoices, subcontract POs, purchases, expenses, and job-cost style margins when data is tagged with the WO.
+- Dossier shows linked invoices, subcontract POs, vendor purchases (**Status** & **Paid** columns), site expenses, **Paid Out** KPI (paid Purchase Bills + linked Expenses), and **Margin**.
+- **Pre-Work Order spending:** record expenses before a WO arrives using a general Cost Center (+ receipt attached) and vendor bills in Purchase Bills (leave WO blank). Once the WO is received, edit those entries to link the Work Order — `paidAmount` and `jobCost` are preserved, and totals immediately appear under the WO's **Paid Out** KPI.
 
 ---
 
@@ -282,9 +288,19 @@ Fill-down HSN/SAC, unit, rate, tax %, description; duplicate last row — use th
 
 ---
 
+### Letters & BDV Reports (optional)
+
+Toggle under **Settings → Modules → Operations**. Supports universal company letterhead letters and tracked BDV reports with reference numbering.
+
+### Control Panel, Updates & Phone Access
+
+- **Update Now** and **Update from File (ZIP)** show an in-app *Starting again…* splash and never overwrite `_system/data/`.
+- **Backup & Drive:** **Test & Open Folder**, gzip-compressed Google Drive uploads, encrypted **`.sdbak.enc`** exports, and automatic backup of browser preferences (`clientPrefs`).
+- **Optional Phone on Wi-Fi:** off by default (`localhost` only). When enabled in Control Panel, pair via **QR + PIN** on the same Wi-Fi network.
+
 ## 15. HRMS (optional)
 
-Under **HR** when enabled: employees, attendance grid, min wages by state/category, payslip / ECR / ESIC style exports as implemented.  
+Under **HR** when enabled: 3-card **HR Settings**, multi-site CLRA statutory header manager, upgraded attendance grid (color-coded pills, column `P↔W` toggle, search/site filter, live summary), min wages by state/category, payslip / ECR / ESIC helpers, and **Signed PDF** downloads alongside Excel for all 7 CLRA registers (**Form T, XVII, XXII, XX, XXI, XXIII, XIII**).  
 Statutory filings still need your review before portal upload.
 
 ---

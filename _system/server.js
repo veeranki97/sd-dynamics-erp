@@ -36,6 +36,33 @@ import {
   afterPiToTiAdvance,
 } from './src/utils/glServerBridge.js';
 import { sendExcelXml, hrmSiteHeader, monthLabel as hrmMonthLabel } from './src/utils/hrmRegisters.js';
+import { calculateProfessionalTax } from './src/utils/hrmCompliance.js';
+
+const SHARED_BACKUP_COLLECTIONS = [
+  'bills', 'clients', 'templates', 'products', 'expenses', 'recurring',
+  'receipts', 'profiles', 'purchases', 'workorders', 'journals',
+  'purchaseorders', 'costcenters', 'accounts', 'budgets',
+];
+const SHARED_HRM_SUBDIRS = ['employees', 'attendance', 'payroll', 'leave', 'settings'];
+
+function isLocalhostRequest(req) {
+  const ip = String(req.socket?.remoteAddress || req.ip || '').trim();
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function mergeMetaPreservingSecrets(existingMeta, incomingMeta) {
+  const cur = (existingMeta && typeof existingMeta === 'object') ? existingMeta : {};
+  const inc = (incomingMeta && typeof incomingMeta === 'object') ? incomingMeta : {};
+  const merged = { ...cur, ...inc };
+  // Always keep live security & credential secrets intact on import/restore
+  if (cur.appLock && typeof cur.appLock === 'object') merged.appLock = cur.appLock;
+  else delete merged.appLock;
+  if (cur.smtp && typeof cur.smtp === 'object') merged.smtp = cur.smtp;
+  else delete merged.smtp;
+  if (cur.sessionSecret) merged.sessionSecret = cur.sessionSecret;
+  else delete merged.sessionSecret;
+  return merged;
+}
 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -999,6 +1026,8 @@ app.post('/api/bills', (req, res) => {
   // client to pass ?overwrite=1 to allow it — used for edits + auto-fire
   // re-processing. Otherwise refuse with 409 so the UI can prompt the user.
   const overwrite = req.query.overwrite === '1' || req.query.overwrite === 'true';
+  const isAutoSave = req.query.autosave === '1' || req.query.autosave === 'true' || bill._autoSave === true;
+  if ('_autoSave' in bill) delete bill._autoSave;
   const existingOnSave = readJSON(filePath, null);
   if (!overwrite && (existingOnSave || fs.existsSync(filePath))) {
     return res.status(409).json({
@@ -1062,7 +1091,8 @@ app.post('/api/bills', (req, res) => {
     delete bill._slim;
   }
   // Industry-standard quotation / estimate / proforma revision numbering (R0, R1, R2...)
-  // Keeps base document number intact (e.g. QUO/2026-27/006) and increments revision ONLY on meaningful edits.
+  // Keeps base document number intact (e.g. QUO/2026-27/006) and increments revision
+  // ONLY on an explicit manual Save with commercial changes — NEVER on background auto-save.
   {
     const revDocType = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
     const isRevisableQuote = /quotation|estimate|proforma/.test(revDocType);
@@ -1070,26 +1100,39 @@ app.post('/api/bills', (req, res) => {
       const commercialSig = (b) => JSON.stringify({
         client: b?.clientName || b?.data?.client?.name || '',
         gstin: b?.data?.client?.gstin || '',
-        items: (b?.data?.items || b?.items || []).map(it => [it?.name || it?.description || '', Number(it?.quantity) || 0, Number(it?.rate) || 0, Number(it?.taxRate || it?.gstRate) || 0, it?.hsn || '']),
+        items: (b?.data?.items || b?.items || []).map(it => [it?.name || it?.description || '', Number(it?.quantity) || 0, Number(it?.rate) || 0, Number(it?.taxRate || it?.gstRate || it?.taxPercent) || 0, it?.hsn || '']),
         total: Math.round((Number(b?.totalAmount ?? b?.data?.totals?.total) || 0) * 100),
         notes: b?.data?.notes || '',
         terms: b?.data?.terms || '',
         invDate: b?.invoiceDate || b?.data?.details?.invoiceDate || '',
         validUntil: b?.data?.details?.validUntil || b?.data?.details?.dueDate || '',
       });
+      const currentSig = commercialSig(bill);
       if (!beforeBill) {
         const initRev = Number.isFinite(Number(bill.revisionNumber)) ? Math.max(0, Math.floor(Number(bill.revisionNumber))) : 0;
         bill.revisionNumber = initRev;
         bill.revisionCode = `R${initRev}`;
+        bill.lastRevisionSig = currentSig;
       } else {
         const prevRev = Number.isFinite(Number(beforeBill.revisionNumber)) ? Math.max(0, Math.floor(Number(beforeBill.revisionNumber))) : 0;
-        const statusOnly = String(bill.status || '').toLowerCase() === 'cancelled' || String(bill.status || '').toLowerCase() === 'converted';
-        const changed = !statusOnly && commercialSig(beforeBill) !== commercialSig(bill);
-        const nextRev = changed ? prevRev + 1 : prevRev;
-        bill.revisionNumber = nextRev;
-        bill.revisionCode = `R${nextRev}`;
-        if (changed) bill.revisedAt = new Date().toISOString();
-        else if (beforeBill.revisedAt) bill.revisedAt = beforeBill.revisedAt;
+        const baseSig = beforeBill.lastRevisionSig || commercialSig(beforeBill);
+        if (isAutoSave) {
+          // Background auto-save: preserve revision number & baseline signature so
+          // the upcoming manual Save still detects the user's real changes as ONE bump.
+          bill.revisionNumber = prevRev;
+          bill.revisionCode = `R${prevRev}`;
+          bill.lastRevisionSig = baseSig;
+          if (beforeBill.revisedAt) bill.revisedAt = beforeBill.revisedAt;
+        } else {
+          const statusOnly = String(bill.status || '').toLowerCase() === 'cancelled' || String(bill.status || '').toLowerCase() === 'converted';
+          const changed = !statusOnly && baseSig !== currentSig;
+          const nextRev = changed ? prevRev + 1 : prevRev;
+          bill.revisionNumber = nextRev;
+          bill.revisionCode = `R${nextRev}`;
+          bill.lastRevisionSig = changed ? currentSig : baseSig;
+          if (changed) bill.revisedAt = new Date().toISOString();
+          else if (beforeBill.revisedAt) bill.revisedAt = beforeBill.revisedAt;
+        }
       }
       if (bill.data && typeof bill.data === 'object') {
         bill.data.revisionNumber = bill.revisionNumber;
@@ -1270,52 +1313,56 @@ app.post('/api/bills', (req, res) => {
     }
   });
   // Invoice revision history (GAS InvoiceRevisions equivalent)
-  try {
-    const revDir = path.join(DATA_DIR, 'invoice-revisions');
-    if (!fs.existsSync(revDir)) fs.mkdirSync(revDir, { recursive: true });
-    const invKey = safeFileName(bill.id || bill.invoiceNumber || 'unknown');
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const revId = `${invKey}_${stamp}`;
-    const rev = {
-      id: revId,
-      timestamp: new Date().toISOString(),
-      action: beforeBill ? 'EDIT' : 'CREATE',
-      invoiceNumber: bill.invoiceNumber || bill.id,
-      revisionNumber: bill.revisionNumber != null ? bill.revisionNumber : null,
-      revisionCode: bill.revisionCode || null,
-      snapshot: bill,
-      previous: beforeBill || null,
-    };
-    writeJSON(path.join(revDir, `${revId}.json`), rev);
-    // keep last 30 revisions per invoice number prefix
-    const all = fs.readdirSync(revDir).filter(f => f.startsWith(invKey + '_')).sort();
-    while (all.length > 30) {
-      try { fs.unlinkSync(path.join(revDir, all.shift())); } catch {}
-    }
-  } catch (re) { console.warn('[revisions]', re.message); } try {
-    const aDir = path.join(DATA_DIR, 'activity-logs');
-    fs.mkdirSync(aDir, { recursive: true });
-    const at = new Date().toISOString();
-    const aName = at.replace(/[:.]/g, '-') + '_invoice_' + safeFileName(String(bill.invoiceNumber || bill.id || 'x')) + '.json';
-    const aId = aName.replace(/\.json$/i, '');
-    writeJSON(path.join(aDir, aName), {
-      id: aId,
-      entityType: 'invoice', entityId: bill.invoiceNumber || bill.id,
-      action: typeof beforeBill !== 'undefined' && beforeBill ? 'update' : 'create',
-      user: 'server', at,
-      diff: { totalAmount: bill.totalAmount, status: bill.status },
-    });
-  } catch (ae) { console.warn('[activity]', ae.message); }
-  try {
-    auditChange({
-      entityType: 'bill',
-      entityId: bill.id,
-      action: beforeBill ? 'update' : 'create',
-      before: beforeBill,
-      after: bill,
-      baseDir: path.join(DATA_DIR, 'activity-logs'),
-    });
-  } catch { /* ignore audit failures */ };
+  // Skip writing noisy snapshots & activity entries on background auto-save.
+  if (!isAutoSave) {
+    try {
+      const revDir = path.join(DATA_DIR, 'invoice-revisions');
+      if (!fs.existsSync(revDir)) fs.mkdirSync(revDir, { recursive: true });
+      const invKey = safeFileName(bill.id || bill.invoiceNumber || 'unknown');
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const revId = `${invKey}_${stamp}`;
+      const rev = {
+        id: revId,
+        timestamp: new Date().toISOString(),
+        action: beforeBill ? 'EDIT' : 'CREATE',
+        invoiceNumber: bill.invoiceNumber || bill.id,
+        revisionNumber: bill.revisionNumber != null ? bill.revisionNumber : null,
+        revisionCode: bill.revisionCode || null,
+        snapshot: bill,
+        previous: beforeBill || null,
+      };
+      writeJSON(path.join(revDir, `${revId}.json`), rev);
+      // keep last 30 revisions per invoice number prefix
+      const all = fs.readdirSync(revDir).filter(f => f.startsWith(invKey + '_')).sort();
+      while (all.length > 30) {
+        try { fs.unlinkSync(path.join(revDir, all.shift())); } catch {}
+      }
+    } catch (re) { console.warn('[revisions]', re.message); }
+    try {
+      const aDir = path.join(DATA_DIR, 'activity-logs');
+      fs.mkdirSync(aDir, { recursive: true });
+      const at = new Date().toISOString();
+      const aName = at.replace(/[:.]/g, '-') + '_invoice_' + safeFileName(String(bill.invoiceNumber || bill.id || 'x')) + '.json';
+      const aId = aName.replace(/\.json$/i, '');
+      writeJSON(path.join(aDir, aName), {
+        id: aId,
+        entityType: 'invoice', entityId: bill.invoiceNumber || bill.id,
+        action: typeof beforeBill !== 'undefined' && beforeBill ? 'update' : 'create',
+        user: 'server', at,
+        diff: { totalAmount: bill.totalAmount, status: bill.status },
+      });
+    } catch (ae) { console.warn('[activity]', ae.message); }
+    try {
+      auditChange({
+        entityType: 'bill',
+        entityId: bill.id,
+        action: beforeBill ? 'update' : 'create',
+        before: beforeBill,
+        after: bill,
+        baseDir: path.join(DATA_DIR, 'activity-logs'),
+      });
+    } catch { /* ignore audit failures */ }
+  }
 
   // GL spine: post tax invoice (skips QUO/PI/DC/cancelled when engine on)
   let glWarn = null;
@@ -1432,7 +1479,14 @@ app.post('/api/bills', (req, res) => {
     console.warn('[convert] source lock failed', lockE.message);
   }
 
-  res.json({ success: true, taxWarnings, glStatus: bill.glStatus || null, glWarning: glWarn || null });
+  res.json({
+    success: true,
+    taxWarnings,
+    glStatus: bill.glStatus || null,
+    glWarning: glWarn || null,
+    revisionNumber: bill.revisionNumber != null ? bill.revisionNumber : null,
+    revisionCode: bill.revisionCode || null,
+  });
 });
 
 // v1.10.31 — Data-F9.1: block deletion of a bill that's a client-credit
@@ -1472,6 +1526,7 @@ app.delete('/api/bills/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'bills', fname);
   const existingBill = readJSON(filePath, null);
   if (!existingBill && !fs.existsSync(filePath)) return res.json({ success: true });
+  if (existingBill && !assertPeriodNotLocked(existingBill.invoiceDate || existingBill.date || existingBill.data?.details?.invoiceDate, res)) return;
 
   // v1.10.31 — Data-F9.1: client-credit dependency check. Blocks silent
   // deletion of a credit source that would leave a paid-via-credit target
@@ -1796,6 +1851,10 @@ app.post('/api/expenses', (req, res) => {
   } catch (e) { console.warn('[freeze] expense', e.message); }
 
   const expense = req.body;
+  const expAmt = Number(expense?.amount);
+  if (!Number.isFinite(expAmt) || expAmt < 0) {
+    return res.status(400).json({ error: 'Expense amount must be a valid non-negative number.', code: 'invalid-amount' });
+  }
   if (!assertPeriodNotLocked(expense.date || expense.expenseDate || expense.createdAt, res)) return;
   if (!expense.id) expense.id = 'exp_' + Date.now();
   if (!expense.expenseNumber && !expense.voucherNo) {
@@ -1817,6 +1876,8 @@ app.post('/api/expenses', (req, res) => {
 
 app.delete('/api/expenses/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'expenses', safeFileName(req.params.id) + '.json');
+  const existingExp = readJSON(filePath, null);
+  if (existingExp && !assertPeriodNotLocked(existingExp.date || existingExp.expenseDate || existingExp.createdAt, res)) return;
   deleteFile(filePath);
   res.json({ success: true });
 });
@@ -1856,6 +1917,11 @@ app.get('/api/receipts', (req, res) => {
 
 app.post('/api/receipts', (req, res) => {
   const receipt = req.body;
+  const rcpAmt = Number(receipt?.amount);
+  if (!Number.isFinite(rcpAmt) || rcpAmt < 0) {
+    return res.status(400).json({ error: 'Receipt amount must be a valid non-negative number.', code: 'invalid-amount' });
+  }
+  if (!assertPeriodNotLocked(receipt.date || receipt.receiptDate || receipt.createdAt, res)) return;
   if (!receipt.id) receipt.id = 'rcp_' + Date.now();
   // A1: payment ceiling vs linked invoice outstanding (₹1 tol)
   try {
@@ -2157,6 +2223,9 @@ function softReverseReceipt(receiptId, reasonInput = '') {
 
 app.post('/api/receipts/:id/reverse', (req, res) => {
   try {
+    const rcpFile = path.join(DATA_DIR, 'receipts', safeFileName(req.params.id) + '.json');
+    const rcpExisting = readJSON(rcpFile, null);
+    if (rcpExisting && !assertPeriodNotLocked(rcpExisting.date || rcpExisting.receiptDate || rcpExisting.createdAt, res)) return;
     const reason = req.body?.reason || req.query?.reason || '';
     const result = softReverseReceipt(req.params.id, reason);
     if (result.notFound) return res.status(404).json({ error: 'Receipt not found', id: req.params.id });
@@ -2170,6 +2239,9 @@ app.post('/api/receipts/:id/reverse', (req, res) => {
 // Soft-void instead of hard-deleting receipts so Bank/Cash & audit trail stay intact.
 app.delete('/api/receipts/:id', (req, res) => {
   try {
+    const rcpFile = path.join(DATA_DIR, 'receipts', safeFileName(req.params.id) + '.json');
+    const rcpExisting = readJSON(rcpFile, null);
+    if (rcpExisting && !assertPeriodNotLocked(rcpExisting.date || rcpExisting.receiptDate || rcpExisting.createdAt, res)) return;
     const reason = req.body?.reason || req.query?.reason || 'Reversed via receipt action';
     const result = softReverseReceipt(req.params.id, reason);
     if (result.notFound) {
@@ -2851,7 +2923,7 @@ function scrubAppLockForExport(meta) {
   }
   // Never export SMTP password (backups, meta GET, drive uploads)
   if (out.smtp && typeof out.smtp === 'object') {
-    const { pass, password, ...srest } = out.smtp;
+    const { pass, password, passEncrypted, ...srest } = out.smtp;
     out.smtp = { ...srest, configured: !!(pass || password || srest.user) };
   }
   // Never export session signing secret (forged cookies if leaked)
@@ -2861,7 +2933,7 @@ function scrubAppLockForExport(meta) {
 
 function scrubMetaValueForGet(key, value) {
   if (key === 'smtp' && value && typeof value === 'object') {
-    const { pass, password, ...rest } = value;
+    const { pass, password, passEncrypted, ...rest } = value;
     return { ...rest, configured: !!(pass || password || rest.user) };
   }
   if (key === 'appLock' && value && typeof value === 'object') {
@@ -2910,18 +2982,35 @@ app.get('/api/app-lock/status', (req, res) => {
 
 app.post('/api/app-lock/set', (req, res) => {
   try {
+    const meta = readJSON(META_PATH, {}) || {};
+    const prev = meta.appLock || {};
+    const hasExisting = !!(prev.pinHash && prev.pinSalt);
+    if (hasExisting) {
+      const limited = checkPinRateLimit(req);
+      if (!limited.ok) {
+        return res.status(429).json({
+          ok: false,
+          error: 'Too many failed PIN attempts. Try again in ' + limited.retryAfterSec + 's',
+          code: 'pin-rate-limited',
+          retryAfterSec: limited.retryAfterSec,
+        });
+      }
+      if (isAppLockActive()) {
+        const token = readSessionToken(req);
+        if (!token || !touchSession(token)) {
+          return res.status(401).json({ ok: false, error: 'Unlock with PIN first to change lock settings.', code: 'app-locked' });
+        }
+      }
+      const current = String(req.body?.currentPin || req.body?.oldPin || '').trim();
+      if (!verifyPinHash(current, prev.pinSalt, prev.pinHash)) {
+        recordPinFailure(req);
+        return res.status(401).json({ ok: false, error: 'Current PIN required to change lock' });
+      }
+      clearPinFailures(req);
+    }
     const pin = String(req.body?.pin || '').trim();
     if (!/^\d{6}$|^\d{8}$/.test(pin)) {
       return res.status(400).json({ error: 'PIN must be 6 or 8 digits' });
-    }
-    const meta = readJSON(META_PATH, {}) || {};
-    const prev = meta.appLock || {};
-    // If a PIN already exists, require currentPin (blocks silent overwrite bypass).
-    if (prev.pinHash && prev.pinSalt) {
-      const current = String(req.body?.currentPin || req.body?.oldPin || '').trim();
-      if (!verifyPinHash(current, prev.pinSalt, prev.pinHash)) {
-        return res.status(401).json({ ok: false, error: 'Current PIN required to change lock' });
-      }
     }
     const salt = crypto.randomBytes(16).toString('hex');
     const pinHash = hashPin(pin, salt);
@@ -2984,13 +3073,30 @@ app.post('/api/app-lock/verify', (req, res) => {
 
 app.post('/api/app-lock/disable', (req, res) => {
   try {
+    const limited = checkPinRateLimit(req);
+    if (!limited.ok) {
+      return res.status(429).json({
+        ok: false,
+        error: 'Too many failed PIN attempts. Try again in ' + limited.retryAfterSec + 's',
+        code: 'pin-rate-limited',
+        retryAfterSec: limited.retryAfterSec,
+      });
+    }
+    if (isAppLockActive()) {
+      const token = readSessionToken(req);
+      if (!token || !touchSession(token)) {
+        return res.status(401).json({ ok: false, error: 'Unlock with PIN first to disable lock.', code: 'app-locked' });
+      }
+    }
     const pin = String(req.body?.pin || '').trim();
     const meta = readJSON(META_PATH, {}) || {};
     const lock = meta.appLock || {};
     if (lock.pinHash && lock.pinSalt) {
       if (!verifyPinHash(pin, lock.pinSalt, lock.pinHash)) {
+        recordPinFailure(req);
         return res.status(401).json({ ok: false, error: 'Incorrect PIN' });
       }
+      clearPinFailures(req);
     }
     meta.appLock = { enabled: false, autoLockEnabled: lock.autoLockEnabled !== false, autoLockMinutes: lock.autoLockMinutes || 15 };
     writeJSON(META_PATH, meta);
@@ -3133,14 +3239,15 @@ globalThis.__sdEnforceAppLock = function sdEnforceAppLock(req, res, next) {
   try {
     const isWriteMethod = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
     if (isWriteMethod && !p.startsWith('/api/app-lock/') && p !== '/api/control-panel/open-backups-folder' && p !== '/api/control-panel/open-data-folder') {
-      const hdrRole = String(req.headers['x-sd-role'] || '').toLowerCase();
       const metaRole = (() => {
         try {
           const m = readJSON(META_PATH, {}) || {};
           return m.enforceServerRole === true ? String(m.localRole || '').toLowerCase() : '';
         } catch { return ''; }
       })();
-      if (hdrRole === 'viewer' || metaRole === 'viewer') {
+      // Enforce server-configured role; only honor client x-sd-role header as a soft hint when lock is off
+      const hdrRole = !isAppLockActive() ? String(req.headers['x-sd-role'] || '').toLowerCase() : '';
+      if (metaRole === 'viewer' || hdrRole === 'viewer') {
         return res.status(403).json({
           error: 'Viewer role is read-only — switch to Accountant or Owner to save changes.',
           code: 'role-readonly',
@@ -3257,7 +3364,12 @@ app.post('/api/meta/:key/increment', (req, res) => {
 // EXPORT / IMPORT
 // ========================
 app.get('/api/export', (req, res) => {
-  // Full module set (folder backup still preferred for binary sqlite)
+  // Full module set including HRM (folder backup still preferred for binary sqlite)
+  hrmEnsure();
+  const hrm = {};
+  for (const sub of SHARED_HRM_SUBDIRS) {
+    try { hrm[sub] = hrmReadAll(sub) || []; } catch { hrm[sub] = []; }
+  }
   const data = {
     bills: readAllFromDir('bills'),
     profile: readJSON(PROFILE_PATH, DEFAULT_PROFILE),
@@ -3275,6 +3387,7 @@ app.get('/api/export', (req, res) => {
     costcenters: readAllFromDir('costcenters'),
     accounts: readAllFromDir('accounts'),
     budgets: readAllFromDir('budgets'),
+    hrm,
     meta: scrubAppLockForExport(readJSON(META_PATH, {}) || {}),
     exportedAt: new Date().toISOString(),
   };
@@ -3346,11 +3459,28 @@ app.post('/api/import', (req, res) => {
   (data.budgets || []).forEach(b => upsertOne('budgets', b, 'budgetCount', 'budgetSkipped'));
 
 
-  // meta.json — same gating. Previously always overwrote → counters could
-  // regress below existing bill numbers → collision loop on next save.
+  // Restore HRM collections if present
+  if (data.hrm && typeof data.hrm === 'object') {
+    hrmEnsure();
+    for (const sub of SHARED_HRM_SUBDIRS) {
+      const list = Array.isArray(data.hrm[sub]) ? data.hrm[sub] : [];
+      for (const item of list) {
+        if (!item) continue;
+        const id = item.id || (sub === 'settings' ? 'config' : null);
+        if (!id) continue;
+        const target = path.join(HRM_DIR, sub, safeFileName(id) + '.json');
+        if (!overwrite && fs.existsSync(target)) continue;
+        writeJSON(target, item);
+      }
+      hrmInvalidate(sub);
+    }
+  }
+
+  // meta.json — always MERGE and preserve live appLock, smtp, and sessionSecret
   if (data.meta) {
+    const currentMeta = readJSON(META_PATH, {}) || {};
     if (overwrite || !fs.existsSync(META_PATH)) {
-      writeJSON(META_PATH, data.meta);
+      writeJSON(META_PATH, mergeMetaPreservingSecrets(currentMeta, data.meta));
     }
   }
 
@@ -3701,18 +3831,42 @@ app.post('/api/control-panel/set-port', (req, res) => {
   }
 });
 
-// Graceful in-app server restart (works with SD-Dynamics.exe tray launcher & RestartingSplash overlay).
+// Graceful in-app server restart (self-respawns detached child after freeing port so browser tab auto-reconnects!).
 app.post('/api/control-panel/restart', (req, res) => {
   res.json({ ok: true, message: 'Restarting SD Dynamics server…' });
   setTimeout(() => {
     try { closeSqliteStore(); } catch { /* ignore */ }
-    try { if (activeServer) activeServer.close(); } catch { /* ignore */ }
-    process.exit(0);
-  }, 350);
+    const finishExit = () => {
+      try {
+        const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
+          cwd: __dirname,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: { ...process.env },
+        });
+        child.unref();
+      } catch { /* launcher may respawn */ }
+      process.exit(0);
+    };
+    try {
+      if (activeServer && typeof activeServer.close === 'function') {
+        activeServer.close(() => setTimeout(finishExit, 200));
+        setTimeout(finishExit, 1200);
+      } else {
+        finishExit();
+      }
+    } catch {
+      finishExit();
+    }
+  }, 300);
 });
 
 // Safe Offline "Update from a file" (ZIP) — takes a safety backup FIRST, NEVER touches data/, backups/, or Saved Invoices/.
 app.post('/api/control-panel/update-from-zip', async (req, res) => {
+  if (!isLocalhostRequest(req)) {
+    return res.status(403).json({ ok: false, error: 'Offline ZIP updates are allowed only from localhost (this PC).', code: 'localhost-only' });
+  }
   const workDir = path.join(os.tmpdir(), 'sd-offline-upd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
   const zipPath = path.join(workDir, 'update.zip');
   const extractDir = path.join(workDir, 'extracted');
@@ -3723,6 +3877,13 @@ app.post('/api/control-panel/update-from-zip', async (req, res) => {
     const buf = Buffer.from(cleanB64, 'base64');
     if (!buf.length || buf.length < 1024) return res.status(400).json({ ok: false, error: 'Invalid or empty ZIP file.' });
     if (buf[0] !== 0x50 || buf[1] !== 0x4b) return res.status(400).json({ ok: false, error: 'Selected file is not a valid ZIP archive.' });
+    const expectedSha = String(req.body?.expectedSha256 || '').trim().toLowerCase();
+    if (expectedSha) {
+      const actualSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+      if (actualSha !== expectedSha) {
+        return res.status(400).json({ ok: false, error: `SHA-256 mismatch (expected ${expectedSha.slice(0, 12)}…, got ${actualSha.slice(0, 12)}…). Update aborted.` });
+      }
+    }
 
     fs.mkdirSync(extractDir, { recursive: true });
     fs.writeFileSync(zipPath, buf);
@@ -3890,6 +4051,13 @@ app.post('/api/control-panel/set-lan-access', (req, res) => {
   try {
     const enable = !!req.body?.enabled;
     const meta = readJSON(META_PATH, {}) || {};
+    if (enable && !(meta.appLock?.enabled && meta.appLock?.pinHash)) {
+      return res.status(400).json({
+        ok: false,
+        code: 'pin-required-for-lan',
+        error: 'Enable a 6 or 8 digit PIN in Settings → Security before turning on Wi-Fi / Mobile Access.',
+      });
+    }
     meta.lanAccess = enable;
     writeJSON(META_PATH, meta);
     res.json({
@@ -4509,14 +4677,19 @@ app.post('/api/backups/export-encrypted', (req, res) => {
     if (password.length < 6) {
       return res.status(400).json({ ok: false, error: 'Password must be at least 6 characters.' });
     }
-    const collections = ['bills', 'clients', 'products', 'expenses', 'recurring', 'receipts', 'purchases', 'workorders', 'purchaseorders', 'journals', 'accounts', 'costcenters', 'budgets', 'profiles', 'templates'];
+    hrmEnsure();
+    const hrm = {};
+    for (const sub of SHARED_HRM_SUBDIRS) {
+      try { hrm[sub] = hrmReadAll(sub) || []; } catch { hrm[sub] = []; }
+    }
     const snapshot = {
       exportedAt: new Date().toISOString(),
-      appVersion: (() => { try { return readJSON(path.join(__dirname, 'package.json'), {}).version || '2.5.15'; } catch { return '2.5.15'; } })(),
+      appVersion: (() => { try { return readJSON(path.join(__dirname, 'package.json'), {}).version || '2.5.18'; } catch { return '2.5.18'; } })(),
       meta: scrubMetaValueForGet('meta', readJSON(META_PATH, {}) || {}),
       collections: {},
+      hrm,
     };
-    for (const c of collections) {
+    for (const c of SHARED_BACKUP_COLLECTIONS) {
       try { snapshot.collections[c] = readAllFromDir(c, { includeDeleted: true }) || []; } catch { snapshot.collections[c] = []; }
     }
     const envelope = encryptBackupPayload(snapshot, password);
@@ -4539,9 +4712,68 @@ app.post('/api/backups/verify-encrypted', (req, res) => {
     for (const [k, v] of Object.entries(data.collections || {})) {
       counts[k] = Array.isArray(v) ? v.length : 0;
     }
-    res.json({ ok: true, valid: true, exportedAt: data.exportedAt, appVersion: data.appVersion, counts });
+    const hrmCounts = {};
+    for (const [k, v] of Object.entries(data.hrm || {})) {
+      hrmCounts[k] = Array.isArray(v) ? v.length : 0;
+    }
+    res.json({ ok: true, valid: true, exportedAt: data.exportedAt, appVersion: data.appVersion, counts, hrmCounts });
   } catch (err) {
     res.status(400).json({ ok: false, valid: false, error: 'Wrong password or corrupted backup file.' });
+  }
+});
+
+app.post('/api/backups/restore-encrypted', async (req, res) => {
+  try {
+    if (!isLocalhostRequest(req)) {
+      return res.status(403).json({ ok: false, error: 'Encrypted restore is allowed only from localhost.' });
+    }
+    const password = String(req.body?.password || '');
+    const envelope = req.body?.envelope;
+    if (!password || !envelope) {
+      return res.status(400).json({ ok: false, error: 'Password and encrypted backup file are required.' });
+    }
+    const data = decryptBackupPayload(envelope, password);
+    // Safety snapshot before restoring
+    const bakDir = path.join(getBackupsDir(), 'pre-enc-restore-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19));
+    try { await copyDataSnapshotSafe(bakDir); } catch (bakErr) { console.warn('[enc-restore] pre-backup warn:', bakErr.message); }
+    const restored = {};
+    for (const [col, items] of Object.entries(data.collections || {})) {
+      if (!SHARED_BACKUP_COLLECTIONS.includes(col) || !Array.isArray(items)) continue;
+      const dir = path.join(DATA_DIR, col);
+      fs.mkdirSync(dir, { recursive: true });
+      let n = 0;
+      for (const it of items) {
+        if (!it || !it.id) continue;
+        writeJSON(path.join(dir, safeFileName(it.id) + '.json'), it);
+        n++;
+      }
+      invalidateCache(col);
+      restored[col] = n;
+    }
+    const hrmRestored = {};
+    if (data.hrm && typeof data.hrm === 'object') {
+      hrmEnsure();
+      for (const sub of SHARED_HRM_SUBDIRS) {
+        const list = Array.isArray(data.hrm[sub]) ? data.hrm[sub] : [];
+        let n = 0;
+        for (const it of list) {
+          if (!it) continue;
+          const id = it.id || (sub === 'settings' ? 'config' : null);
+          if (!id) continue;
+          writeJSON(path.join(HRM_DIR, sub, safeFileName(id) + '.json'), it);
+          n++;
+        }
+        hrmInvalidate(sub);
+        hrmRestored[sub] = n;
+      }
+    }
+    if (data.meta) {
+      const curMeta = readJSON(META_PATH, {}) || {};
+      writeJSON(META_PATH, mergeMetaPreservingSecrets(curMeta, data.meta));
+    }
+    res.json({ ok: true, restored, hrmRestored, preBackupDir: bakDir });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err?.message || 'Wrong password or corrupted backup file.' });
   }
 });
 
@@ -5204,16 +5436,19 @@ function hrmSaveConfig(cfg) {
   hrmInvalidate('settings');
 }
 function hrmRound2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
-function hrmCalcPF(baseWage, pfApp, pfCap) {
+function hrmCalcPF(baseWage, pfApp, pfCap, onFullWages = false) {
   if (!pfApp) return { ee: 0, er: 0, eps: 0, edli: 0, wages: 0 };
   const w = Math.min(baseWage, pfCap);
   const eps = Math.min(Math.round(w * 0.0833), 1250);
   const er = Math.round(w * 0.12) - eps;
-  const ee = Math.round(baseWage * 0.12);
+  const eeBase = onFullWages ? baseWage : w;
+  const ee = Math.round(eeBase * 0.12);
   return { ee, er, eps, edli: w, wages: baseWage };
 }
-function hrmCalcESI(gross, esiApp, esiCap) {
-  if (!esiApp || gross > esiCap) return { ee: 0, er: 0, wages: 0 };
+function hrmCalcESI(monthlyWageRate, gross, esiApp, esiCap, alreadyCovered = false) {
+  // Statutory ESI eligibility is tested on monthly wage rate (excl. OT), not prorated gross
+  const eligible = !!esiApp && (alreadyCovered || monthlyWageRate <= esiCap);
+  if (!eligible) return { ee: 0, er: 0, wages: 0 };
   return { ee: Math.ceil(gross * 0.0075), er: Math.ceil(gross * 0.0325), wages: gross };
 }
 
@@ -5384,16 +5619,25 @@ app.post('/api/hrm/payroll/process', (req, res) => {
     const hE = Math.round((hra / div) * payable);
     const dE = Math.round((da / div) * payable);
     const oE = Math.round((allow / div) * payable);
-    // OT hours from attendance (P1) — daily rate from monthly basic / 26, multiplier default 1.5
+    // Statutory OT (Code on Wages): hourly rate = monthly wages / 26 / hoursPerDay, default 2×
     const otHours = Math.max(0, Number(att.otHours) || 0);
-    const otMult = Number(cfg.otMultiplier) > 0 ? Number(cfg.otMultiplier) : 1.5;
-    const dailyRate = div > 0 ? (basic / 26) : 0;
-    const otPay = hrmRound2(otHours * dailyRate * otMult);
+    const hoursPerDay = Number(cfg.hoursPerDay) > 0 ? Number(cfg.hoursPerDay) : 8;
+    const otMult = Number(cfg.otMultiplier) > 0 ? Number(cfg.otMultiplier) : 2;
+    const otBase = cfg.otBase === 'BASIC_DA' ? (basic + da) : basic;
+    const hourlyRate = (otBase / 26) / hoursPerDay;
+    const otPay = hrmRound2(otHours * hourlyRate * otMult);
+    const monthlyWageRate = basic + hra + da + allow;
     const gross = bE + hE + dE + oE + otPay;
     const pfBaseAmt = cfg.pfBase === 'BASIC' ? bE : (bE + dE);
-    const pf = hrmCalcPF(pfBaseAmt, !!emp.pfApplicable, Number(cfg.pfCap) || 15000);
-    const esi = hrmCalcESI(gross, !!emp.esiApplicable, Number(cfg.esiCap) || 21000);
-    const net = gross - pf.ee - esi.ee - (Number(emp.tds) || 0) - (Number(emp.advance) || 0);
+    const pf = hrmCalcPF(pfBaseAmt, !!emp.pfApplicable, Number(cfg.pfCap) || 15000, !!emp.pfOnFullWages);
+    const esi = hrmCalcESI(monthlyWageRate, gross, !!emp.esiApplicable, Number(cfg.esiCap) || 21000, !!emp.esiCovered);
+    const ptState = String(emp.state || cfg.state || 'Telangana').trim();
+    let ptAmount = 0;
+    try {
+      ptAmount = Number(calculateProfessionalTax(gross, { state: ptState, month, gender: emp.gender || '' })) || 0;
+    } catch { ptAmount = 0; }
+    const lwfAmount = Math.max(0, Number(emp.lwf || cfg.lwfEmployee || 0));
+    const net = gross - pf.ee - esi.ee - ptAmount - lwfAmount - (Number(emp.tds) || 0) - (Number(emp.advance) || 0);
     rows.push({
       empId: emp.id,
       employeeCode: emp.employeeCode,
@@ -5405,6 +5649,8 @@ app.post('/api/hrm/payroll/process', (req, res) => {
       grossEarnings: gross,
       pfWages: pf.wages, pfEE: pf.ee, pfER: pf.er, eps: pf.eps,
       esiWages: esi.wages, esiEE: esi.ee, esiER: esi.er,
+      professionalTax: hrmRound2(ptAmount),
+      lwf: hrmRound2(lwfAmount),
       netSalary: hrmRound2(net),
       approvalStatus: 'Draft',
     });
@@ -5414,7 +5660,12 @@ app.post('/api/hrm/payroll/process', (req, res) => {
     processedAt: new Date().toISOString(),
   };
   stampActiveCompany(payload);
-  writeJSON(existingFile, payload);
+  const payrollFile = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
+  const prevPayroll = fs.existsSync(payrollFile) ? readJSON(payrollFile, null) : null;
+  if (prevPayroll && prevPayroll.locked) {
+    return res.status(409).json({ error: `Payroll for ${month}/${year} is locked. Unlock before reprocessing.` });
+  }
+  writeJSON(payrollFile, payload);
   hrmInvalidate('payroll');
   res.json(payload);
 });
@@ -6096,6 +6347,15 @@ app.get('/api/hrm/reports/list', (req, res) => {
   });
 });
 
+app.get('/api/gsp/last', (req, res) => {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    res.json({ lastGspCall: meta.lastGspCall || null });
+  } catch (e) {
+    errRes(res, 500, 'server-error', e);
+  }
+});
+
 app.get('{*path}', (req, res) => {
   if (req.path.startsWith('/api')) return res.status(404).json({ error: 'No such endpoint' });
   if (fs.existsSync(indexPath)) {
@@ -6296,14 +6556,7 @@ app.post('/api/gsp/forward', async (req, res) => {
   }
 });
 
-app.get('/api/gsp/last', (req, res) => {
-  try {
-    const meta = readJSON(META_PATH, {}) || {};
-    res.json({ lastGspCall: meta.lastGspCall || null });
-  } catch (e) {
-    errRes(res, 500, 'server-error', e);
-  }
-});
+// /api/gsp/last moved above SPA catch-all (P2 #20)
 
 
 // F) Optional LAN: SD_BIND=0.0.0.0 (Tailscale only — do not port-forward publicly). Default 127.0.0.1
@@ -6311,12 +6564,21 @@ const _lanAccessPref = (() => {
   try {
     if (fs.existsSync(META_PATH)) {
       const m = JSON.parse(fs.readFileSync(META_PATH, 'utf8'));
-      return !!m?.lanAccess;
+      return !!(m?.lanAccess && m?.appLock?.enabled && m?.appLock?.pinHash);
     }
   } catch { /* ignore */ }
   return false;
 })();
-const BIND_HOST = (process.env.SD_BIND || process.env.HOST || (_lanAccessPref ? '0.0.0.0' : '127.0.0.1')).trim() || '127.0.0.1';
+const _rawBindHost = (process.env.SD_BIND || process.env.HOST || (_lanAccessPref ? '0.0.0.0' : '127.0.0.1')).trim() || '127.0.0.1';
+const _hasPinForBind = (() => {
+  try {
+    const m = fs.existsSync(META_PATH) ? JSON.parse(fs.readFileSync(META_PATH, 'utf8')) : {};
+    return !!(m?.appLock?.enabled && m?.appLock?.pinHash);
+  } catch { return false; }
+})();
+const BIND_HOST = (_rawBindHost !== '127.0.0.1' && _rawBindHost !== 'localhost' && !_hasPinForBind && process.env.SD_ALLOW_UNPROTECTED_LAN !== '1')
+  ? (console.warn('  [security] Refusing to bind beyond localhost without PIN lock — falling back to 127.0.0.1.'), '127.0.0.1')
+  : _rawBindHost;
 function startServer(port) {
   const server = 
 app.listen(port, BIND_HOST, () => {

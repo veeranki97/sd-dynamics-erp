@@ -5,8 +5,8 @@
 export const GUIDE_CONTENT = [
   { type: 'h1', text: 'SD Dynamics — User Guide' },
   { type: 'p', text: 'Plain-language guide for GST billing, work orders, purchase orders, and books. Use Ctrl+F (or PDF search) to find a topic.' },
-  { type: 'p', text: 'Last updated: 23 December 2026 — updated for Windows .exe installer, System Tray, auto-updater, Customise Invoice, TDS Payment Entry, and Unsaved Changes protection.' },
-  { type: 'note', text: 'TL;DR — Install with SD-Dynamics-Windows-Setup.exe → launch the SD Dynamics desktop icon → right-click the System Tray icon for Open / Backups / Restart / Exit. Your data lives in _system/data/ (SQLite + JSON mirror) and is never overwritten on update. PIN locks the screen only.' },
+  { type: 'p', text: 'Last updated: 29 December 2026 (v2.5.18) — P0 payroll/OT/backup/period-lock hotfixes, DPAPI SMTP encryption, release version guard, MSME 45-day / Sec 43B(h) ageing, Work Order profitability KPIs, flicker-free Invoice Editor, smart Fill down, manual-save Quotation revisions (R0/R1/R2), and full Encrypted Restore.' },
+  { type: 'note', text: 'TL;DR — Install with SD-Dynamics-Windows-Setup-2.5.18.exe → launch the SD Dynamics desktop icon → right-click the System Tray icon for Open / Open Backups Folder / Restart Server / Stop & Exit. Your data lives in _system/data/ (SQLite + JSON mirror) and is never overwritten on update. PIN locks the screen only.' },
   { type: 'spacer' },
 
   { type: 'h2', text: '1. What is SD Dynamics?' },
@@ -30,7 +30,7 @@ export const GUIDE_CONTENT = [
 
   { type: 'h2', text: '2. Quick Start' },
   { type: 'ol', items: [
-    'Install Node.js LTS (v18+) once on the PC, then download SD-Dynamics-Windows-Setup.exe from GitHub Releases (veeranki97/SD-Dynamics-V.10).',
+    'Install Node.js LTS (v18+) if Setup does not bundle portable Node, then download SD-Dynamics-Windows-Setup-2.5.18.exe from GitHub Releases (veeranki97/sd-dynamics-erp).',
     'Run Setup (no admin rights needed), keep the desktop shortcut checked, and launch SD Dynamics.',
     'The SD tray icon sits near the Windows clock — right-click it for Open, Open Backups Folder, Restart Server, or Stop & Exit.',
     'Settings → Company profile: name, address, GSTIN, state, bank/UPI.',
@@ -85,7 +85,10 @@ export const GUIDE_CONTENT = [
     'Link Work Order: type-ahead; pre-fills client and lines. Create WO from invoice when you invent a job number for records.',
     'Convert Quotation → PI/DC/Tax Invoice; PI → Tax Invoice (advances should transfer without double bank inflow).',
     'Delivery Challan PDF is quantity-focused (no commercial amounts on standard DC layout).',
-    'Line toolbar: fill-down HSN, unit, rate, tax %, description; duplicate row.',
+    'Line toolbar: use the smart Fill down popover (CostHead, HSN/SAC, Unit, GST % — Nearest row above or Row 1, Only fill empty cells ON by default) or click the ↓ icon on any row to copy repeatable fields below without overwriting descriptions/rates. Duplicate row sits beside + Add.',
+    'Quotation / Estimate / Proforma revisions (R0, R1, R2…) increment ONLY when you explicitly click Save with commercial changes — background auto-saves never bump revision numbers or clutter revision history.',
+    'Invoices list: open Columns (Pick columns to show) to toggle visible table columns and access Quick print (All shown, Unpaid, Overdue, Paid).',
+    'Share Document modal: send via WhatsApp (downloads PDF + copies caption + opens WhatsApp prefilled on desktop) or Email with built-in templates including Quotation (First Send), Standard, Quote Follow-up, Gentle Reminder, Overdue Notice, and Thank You (Paid).',
   ]},
   { type: 'spacer' },
 
@@ -94,7 +97,8 @@ export const GUIDE_CONTENT = [
     'Budget ceiling: cannot bill more than remaining WO budget (small tolerance).',
     '⋮ actions: email, Create Expense, View ledger, convert to invoice types (hidden when completed/cancelled/closed).',
     'Create PO: opens New PO prefilled from the WO. After one non-cancelled PO is linked, Create PO is disabled (convert-once, like invoices). Cancelled POs do not block a new Create PO.',
-    'Dossier: linked invoices, subcontract POs, purchases, expenses, margin-style totals when tagged.',
+    'Dossier: linked invoices, subcontract POs, purchases (with Status & Paid columns), site expenses, Paid Out KPI (paid Purchase Bills + linked Expenses), and Margin.',
+    'Pre-WO spending: before a Work Order arrives, record direct payouts in Expenses (general Cost Center + receipt attached) and vendor bills in Purchase Bills (leave WO blank). Once the WO is created, edit each entry to link the Work Order — Cost Center & Site auto-fill and existing paidAmount/jobCost stay intact.',
   ]},
   { type: 'spacer' },
 
@@ -143,7 +147,9 @@ export const GUIDE_CONTENT = [
     'Security: 6 or 8 digit PIN; optional idle lock. Forgot PIN → place file RESET-PIN next to the launcher and reopen.',
     'Backup & trash: manual backup/restore, automatic backup schedule, trash for soft deletes.',
     'System health: SQLite ready vs JSON fallback. If SQLite fails: npm rebuild better-sqlite3 from _system, restart node server.js (root file, not src/server.js).',
-    'Activity log: major create/update events for audit.',
+    'Letters & BDV Reports: universal letterhead certificates and BDV reports with reference numbering (toggleable under Settings → Modules → Operations).',
+    'HRMS & CLRA registers: 3-card HR Settings, multi-site CLRA statutory headers, upgraded Attendance grid (color-coded pills, P↔W toggle, search/site filter, live summary), and Signed PDF downloads alongside Excel for all 7 registers (Form T, XVII, XXII, XX, XXI, XXIII, XIII).',
+    'Control Panel & Updates: Update Now, Update from File (ZIP) with Starting again… splash (never wipes data/), server port & restart controls, Backup Test & Open Folder, gzipped Google Drive backup, encrypted .sdbak.enc export, auto-synced UI/app preferences (clientPrefs), and optional same Wi-Fi Phone QR + PIN access (off by default).',
   ]},
   { type: 'spacer' },
 
@@ -204,5 +210,5 @@ export const GUIDE_CONTENT = [
   { type: 'spacer' },
 
   { type: 'h2', text: '17. Need help?' },
-  { type: 'p', text: 'Project: https://github.com/veeranki97/SD-Dynamics-V.10 — keep _system/data/ backed up before major upgrades.' },
+  { type: 'p', text: 'Project: https://github.com/veeranki97/sd-dynamics-erp — keep _system/data/ backed up before major upgrades.' },
 ];

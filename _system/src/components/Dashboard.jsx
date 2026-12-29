@@ -493,92 +493,101 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
 
   const loadBills = async () => {
     try {
-      // Parallel fetch eliminates the old 4-step sequential waterfall on Dashboard boot.
-      const [data, pur, wos, receipts] = await Promise.all([
-        getAllBillsSlim().catch(() => getAllBills()),
-        getAllPurchases().catch(() => []),
-        getAllWorkOrders().catch(() => []),
-        getAllReceipts().catch(() => []),
-      ]);
-      setPurchasesList(Array.isArray(pur) ? pur : (pur?.items || []));
-      const map = {};
-      (wos || []).forEach(w => {
-        const label = w.woNumber || w.number || w.title || w.id;
-        if (w.id) map[w.id] = label;
-        if (w.woNumber) map[w.woNumber] = w.woNumber;
-      });
-      setWorkOrderMap(map);
-
-      // Paint KPIs & invoice list immediately; run reconciliation & overdue flags after.
+      // 1) Critical path ONLY: slim bills payload (~99.6% smaller) paints KPIs & table instantly!
+      const data = await getAllBillsSlim().catch(() => getAllBills());
       setBills(data);
-      const today = new Date().toISOString().split('T')[0];
 
-      let reconciled = 0;
-      try {
-        const receiptsByBillKey = new Map();
-        for (const r of (receipts || [])) {
-          const key = r.billId || r.againstInvoice;
-          if (!key) continue;
-          if (!receiptsByBillKey.has(key)) receiptsByBillKey.set(key, []);
-          receiptsByBillKey.get(key).push(r);
-        }
-        const reconcileWrites = [];
-        for (const bill of data) {
-          if (isCancelled(bill) || bill.is_deleted || bill.deleted) continue;
-          const rcpts = (receiptsByBillKey.get(bill.id) || receiptsByBillKey.get(bill.invoiceNumber) || [])
-            .filter(r => belongsToProfile(bill, { gstin: r.ownerGstin, businessName: r.ownerName }));
-          if (!rcpts.length) continue;
-          const currentPayments = Array.isArray(bill.payments) ? bill.payments : [];
-          const missing = rcpts.filter(r => {
-            return !currentPayments.some(p =>
-              (r.receiptNo && p.receiptNo === r.receiptNo)
-              || (Math.abs((Number(p.amount) || 0) - (Number(r.amount) || 0)) < 0.005
-                  && p.date === r.date
-                  && (p.mode || '').toLowerCase() === (r.paymentMode || '').toLowerCase().replace(' ', '-'))
-            );
+      // 2) Defer secondary lookups (purchases, work orders, receipts) so initial render is never blocked
+      setTimeout(async () => {
+        try {
+          const [pur, wos, receipts] = await Promise.all([
+            getAllPurchases().catch(() => []),
+            getAllWorkOrders().catch(() => []),
+            getAllReceipts().catch(() => []),
+          ]);
+          setPurchasesList(Array.isArray(pur) ? pur : (pur?.items || []));
+          const map = {};
+          (wos || []).forEach(w => {
+            const label = w.woNumber || w.number || w.title || w.id;
+            if (w.id) map[w.id] = label;
+            if (w.woNumber) map[w.woNumber] = w.woNumber;
           });
-          if (!missing.length) continue;
-          const modeMap = { 'Bank Transfer': 'bank-transfer', 'UPI': 'upi', 'Cash': 'cash', 'Cheque': 'cheque', 'Card': 'card', 'Other': 'other' };
-          const merged = [...currentPayments, ...missing.map(r => ({
-            id: r.id || ('pay_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
-            amount: Number(r.amount) || 0,
-            date: r.date,
-            mode: modeMap[r.paymentMode] || (r.paymentMode || 'other').toLowerCase().replace(' ', '-'),
-            note: r.note || (r.receiptNo ? `Reconciled from receipt ${r.receiptNo}` : 'Reconciled from orphaned receipt'),
-            recordedAt: r.recordedAt || new Date().toISOString(),
-            receiptNo: r.receiptNo,
-          }))];
-          const totalPaid = merged.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-          const billTotal = Number(bill.totalAmount) || 0;
-          const nextStatus = totalPaid >= billTotal && billTotal > 0
-            ? 'paid'
-            : (totalPaid > 0 ? 'partial' : 'unpaid');
-          bill.payments = merged;
-          bill.paidAmount = totalPaid;
-          bill.status = nextStatus;
-          reconciled += missing.length;
-          reconcileWrites.push(saveBill(bill, { overwrite: true }).catch(() => null));
-        }
-        if (reconcileWrites.length) await Promise.allSettled(reconcileWrites);
-      } catch { /* non-fatal */ }
+          setWorkOrderMap(map);
 
-      const dirty = data.filter(bill => {
-        if (!isReceivableDueType(bill.invoiceType || bill.data?.invoiceType)) return false;
-        const dueDate = bill.data?.details?.dueDate;
-        const st = String(bill.status || '').toLowerCase();
-        return dueDate && dueDate < today && !['paid', 'overdue', 'cancelled', 'converted', 'accepted', 'draft'].includes(st);
-      });
-      if (dirty.length > 0) {
-        const updates = dirty.map(bill => { bill.status = 'overdue'; return saveBill(bill, { overwrite: true }); });
-        await Promise.allSettled(updates);
-      }
+          // 3) Run auto-reconcile & overdue write-backs AT MOST ONCE per browser session (no write-on-every-open!)
+          let alreadyReconciled = false;
+          try { alreadyReconciled = sessionStorage.getItem('sd_dash_reconciled_done') === '1'; } catch { /* ignore */ }
+          if (alreadyReconciled) return;
+          try { sessionStorage.setItem('sd_dash_reconciled_done', '1'); } catch { /* ignore */ }
 
-      if (reconciled > 0 || dirty.length > 0) {
-        setBills([...data]);
-      }
-      if (reconciled > 0) {
-        toast(`Reconciled ${reconciled} orphaned payment${reconciled === 1 ? '' : 's'} against ${reconciled === 1 ? 'its' : 'their'} invoice${reconciled === 1 ? '' : 's'}`, 'success', 6000);
-      }
+          const today = new Date().toISOString().split('T')[0];
+          let reconciled = 0;
+          try {
+            const receiptsByBillKey = new Map();
+            for (const r of (receipts || [])) {
+              const key = r.billId || r.againstInvoice;
+              if (!key) continue;
+              if (!receiptsByBillKey.has(key)) receiptsByBillKey.set(key, []);
+              receiptsByBillKey.get(key).push(r);
+            }
+            const reconcileWrites = [];
+            for (const bill of data) {
+              if (isCancelled(bill) || bill.is_deleted || bill.deleted) continue;
+              const rcpts = (receiptsByBillKey.get(bill.id) || receiptsByBillKey.get(bill.invoiceNumber) || [])
+                .filter(r => belongsToProfile(bill, { gstin: r.ownerGstin, businessName: r.ownerName }));
+              if (!rcpts.length) continue;
+              const currentPayments = Array.isArray(bill.payments) ? bill.payments : [];
+              const missing = rcpts.filter(r => {
+                return !currentPayments.some(p =>
+                  (r.receiptNo && p.receiptNo === r.receiptNo)
+                  || (Math.abs((Number(p.amount) || 0) - (Number(r.amount) || 0)) < 0.005
+                      && p.date === r.date
+                      && (p.mode || '').toLowerCase() === (r.paymentMode || '').toLowerCase().replace(' ', '-'))
+                );
+              });
+              if (!missing.length) continue;
+              const modeMap = { 'Bank Transfer': 'bank-transfer', 'UPI': 'upi', 'Cash': 'cash', 'Cheque': 'cheque', 'Card': 'card', 'Other': 'other' };
+              const merged = [...currentPayments, ...missing.map(r => ({
+                id: r.id || ('pay_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+                amount: Number(r.amount) || 0,
+                date: r.date,
+                mode: modeMap[r.paymentMode] || (r.paymentMode || 'other').toLowerCase().replace(' ', '-'),
+                note: r.note || (r.receiptNo ? `Reconciled from receipt ${r.receiptNo}` : 'Reconciled from orphaned receipt'),
+                recordedAt: r.recordedAt || new Date().toISOString(),
+                receiptNo: r.receiptNo,
+              }))];
+              const totalPaid = merged.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+              const billTotal = Number(bill.totalAmount) || 0;
+              const nextStatus = totalPaid >= billTotal && billTotal > 0
+                ? 'paid'
+                : (totalPaid > 0 ? 'partial' : 'unpaid');
+              bill.payments = merged;
+              bill.paidAmount = totalPaid;
+              bill.status = nextStatus;
+              reconciled += missing.length;
+              reconcileWrites.push(saveBill(bill, { overwrite: true }).catch(() => null));
+            }
+            if (reconcileWrites.length) await Promise.allSettled(reconcileWrites);
+          } catch { /* non-fatal */ }
+
+          const dirty = data.filter(bill => {
+            if (!isReceivableDueType(bill.invoiceType || bill.data?.invoiceType)) return false;
+            const dueDate = bill.data?.details?.dueDate;
+            const st = String(bill.status || '').toLowerCase();
+            return dueDate && dueDate < today && !['paid', 'overdue', 'cancelled', 'converted', 'accepted', 'draft'].includes(st);
+          });
+          if (dirty.length > 0) {
+            const updates = dirty.map(bill => { bill.status = 'overdue'; return saveBill(bill, { overwrite: true }); });
+            await Promise.allSettled(updates);
+          }
+          if (reconciled > 0 || dirty.length > 0) {
+            setBills([...data]);
+          }
+          if (reconciled > 0) {
+            toast(`Reconciled ${reconciled} orphaned payment${reconciled === 1 ? '' : 's'} against ${reconciled === 1 ? 'its' : 'their'} invoice${reconciled === 1 ? '' : 's'}`, 'success', 6000);
+          }
+        } catch { /* background secondary load error */ }
+      }, 120);
     } catch {
       toast('Failed to load invoices', 'error');
     }
@@ -1079,6 +1088,10 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
       loadBills();
       return;
     } else {
+      const nowIso = new Date().toISOString();
+      if (newStatus === 'sent') updated = { ...updated, sentAt: nowIso, statusUpdatedAt: nowIso };
+      else if (newStatus === 'accepted') updated = { ...updated, acceptedAt: nowIso, statusUpdatedAt: nowIso };
+      else if (newStatus === 'draft') updated = { ...updated, draftAt: nowIso, statusUpdatedAt: nowIso };
       try {
         await saveBill(updated, { overwrite: true });
       } catch (e) {
@@ -1689,7 +1702,7 @@ const openPaymentModal = (bill) => {
   };
 
   const shareWhatsApp = (bill) => {
-    setShareModal({ bill, channel: 'whatsapp', template: bill.status === 'paid' ? 'paid' : (bill.status === 'overdue' ? 'overdue' : (/quotation|estimate/i.test(bill.invoiceType || '') ? 'followup' : 'invoice')) });
+    setShareModal({ bill, channel: 'whatsapp', template: bill.status === 'paid' ? 'paid' : (bill.status === 'overdue' ? 'overdue' : (/quotation|estimate/i.test(bill.invoiceType || '') ? (bill.status === 'sent' ? 'followup' : 'quote_new') : 'invoice')) });
   };
 
 
@@ -1710,7 +1723,7 @@ const openPaymentModal = (bill) => {
   };
 
     const shareEmail = (bill) => {
-      setShareModal({ bill, channel: 'email', template: bill.status === 'paid' ? 'paid' : (bill.status === 'overdue' ? 'overdue' : (/quotation|estimate/i.test(bill.invoiceType || '') ? 'followup' : 'invoice')) });
+      setShareModal({ bill, channel: 'email', template: bill.status === 'paid' ? 'paid' : (bill.status === 'overdue' ? 'overdue' : (/quotation|estimate/i.test(bill.invoiceType || '') ? (bill.status === 'sent' ? 'followup' : 'quote_new') : 'invoice')) });
     };
 
     const sendShareEmailDirect = async (bill, { to, subject, body, attachPdf = true }) => {
@@ -2273,13 +2286,13 @@ const openPaymentModal = (bill) => {
           <input type="date" className="filter-date" value={dateTo} onChange={e => setDateTo(e.target.value)} title="To" />
           {hasFilters && <button className="icon-btn icon-btn-red" onClick={clearFilters} title="Clear" aria-label="Clear filters"><X size={15} /></button>}
           <button type="button" className="btn btn-secondary" onClick={() => setShowColumnPicker(v => !v)}
-            title="Choose which columns to show" aria-label="Column picker"
+            title="Pick columns to show & quick bulk print" aria-label="Column picker and quick print"
             style={{ marginLeft: 'auto', fontSize: '0.8rem', padding: '0.4rem 0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', whiteSpace: 'nowrap' }}>
             <FileText size={15} /> Columns
           </button>
         </div>
 
-        {/* v1.9.4 — column picker popover */}
+        {/* v1.9.4 — column picker + quick print popover */}
         {showColumnPicker && (
           <div style={{
             padding: '0.75rem 1rem', margin: '0.5rem 0',
@@ -2301,7 +2314,7 @@ const openPaymentModal = (bill) => {
                 Reset defaults
               </button>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
               {[
                 ['date', 'Date'], ['invoice', 'Invoice #'], ['type', 'Type'],
                 ['client', 'Client'], ['amount', 'Amount'], ['currency', 'Currency'],
@@ -2316,41 +2329,37 @@ const openPaymentModal = (bill) => {
                 </label>
               ))}
             </div>
+            <div style={{
+              paddingTop: '0.65rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap',
+              alignItems: 'center', borderTop: '1px solid var(--border)',
+            }}>
+              <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Quick print:
+              </span>
+              <button type="button" className="btn btn-secondary" disabled={bulkBusy}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
+                onClick={() => bulkPrintByFilter('all')}
+                title="Combine all filtered invoices into one PDF">
+                <Download size={12} /> All shown ({filtered.length})
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={bulkBusy}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
+                onClick={() => bulkPrintByFilter('unpaid')}>
+                <Clock size={12} /> Unpaid ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && (b.status || 'unpaid') === 'unpaid').length})
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={bulkBusy}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
+                onClick={() => bulkPrintByFilter('overdue')}>
+                <AlertTriangle size={12} /> Overdue ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && b.status === 'overdue').length})
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={bulkBusy}
+                style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
+                onClick={() => bulkPrintByFilter('paid')}>
+                <CheckCircle size={12} /> Paid ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && b.status === 'paid').length})
+              </button>
+            </div>
           </div>
         )}
-
-        {/* v1.9.1 — Quick bulk-print filters. One-click "print everything
-             matching X" without needing to manually tick rows. Useful for
-             month-end filing, wholesale reminders, CA handoffs. */}
-        <div style={{
-          padding: '0.5rem 0.85rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap',
-          alignItems: 'center', borderBottom: '1px solid var(--border)',
-        }}>
-          <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Quick print:
-          </span>
-          <button type="button" className="btn btn-secondary" disabled={bulkBusy}
-            style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
-            onClick={() => bulkPrintByFilter('all')}
-            title="Combine all filtered invoices into one PDF">
-            <Download size={12} /> All shown ({filtered.length})
-          </button>
-          <button type="button" className="btn btn-secondary" disabled={bulkBusy}
-            style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
-            onClick={() => bulkPrintByFilter('unpaid')}>
-            <Clock size={12} /> Unpaid ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && (b.status || 'unpaid') === 'unpaid').length})
-          </button>
-          <button type="button" className="btn btn-secondary" disabled={bulkBusy}
-            style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
-            onClick={() => bulkPrintByFilter('overdue')}>
-            <AlertTriangle size={12} /> Overdue ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && b.status === 'overdue').length})
-          </button>
-          <button type="button" className="btn btn-secondary" disabled={bulkBusy}
-            style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
-            onClick={() => bulkPrintByFilter('paid')}>
-            <CheckCircle size={12} /> Paid ({filtered.filter(b => isReceivableDueType(b.invoiceType || b.data?.invoiceType) && b.status === 'paid').length})
-          </button>
-        </div>
 
         {/* Bulk-action toolbar — only renders when at least one row is ticked. */}
         {selectedIds.size > 0 && (
@@ -2601,13 +2610,20 @@ const openPaymentModal = (bill) => {
                               </>
                             );
                           }
-                          // Quotation / DC / other: show lifecycle status if known, else type label
+                          // Quotation / DC / other: show lifecycle status + timestamp so user always knows what action was taken
                           const cfg = STATUS_CONFIG[st];
                           if (cfg && !['unpaid', 'partial', 'paid', 'overdue'].includes(st)) {
+                            const actionAt = st === 'accepted' ? bill.acceptedAt : (st === 'sent' ? bill.sentAt : (st === 'draft' ? bill.draftAt : bill.statusUpdatedAt));
+                            const shortAt = actionAt ? new Date(actionAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '';
                             return (
-                              <span className="type-badge" style={{ background: cfg.bg, color: cfg.color }} title={cfg.label}>
-                                {cfg.label}
-                              </span>
+                              <div>
+                                <span className="type-badge" style={{ background: cfg.bg, color: cfg.color }} title={`${cfg.label}${shortAt ? ' on ' + shortAt : ''}`}>
+                                  {st === 'accepted' ? '✓ ' : (st === 'sent' ? '↗ ' : '')}{cfg.label}
+                                </span>
+                                {shortAt && (
+                                  <div style={{ fontSize: '0.67rem', color: 'var(--text-muted)', marginTop: 2 }}>{shortAt}</div>
+                                )}
+                              </div>
                             );
                           }
                           return (
@@ -2662,11 +2678,20 @@ const openPaymentModal = (bill) => {
                           canRecordPayment(bill) ? { label: 'Record Payment', onClick: () => openPaymentModal(bill) } : null,
                           { label: 'WhatsApp', onClick: () => shareWhatsApp(bill) },
                           { label: 'Email', onClick: () => shareEmail(bill) },
-                          (String(bill.invoiceType||'').includes('quot')) ? { label: 'Mark Draft', onClick: () => handleStatusChange(bill, 'draft') } : null,
-                          (String(bill.invoiceType||'').includes('quot')) ? { label: 'Mark Sent', onClick: () => handleStatusChange(bill, 'sent') } : null,
+                          (String(bill.invoiceType||'').includes('quot')) ? {
+                            label: String(bill.status || 'draft').toLowerCase() === 'draft' ? '✓ Draft (current)' : 'Mark Draft',
+                            onClick: () => changeStatus(bill, 'draft'),
+                          } : null,
+                          (String(bill.invoiceType||'').includes('quot')) ? {
+                            label: String(bill.status || '').toLowerCase() === 'sent' ? '✓ Sent (current)' : 'Mark Sent',
+                            onClick: () => changeStatus(bill, 'sent'),
+                          } : null,
                           (String(bill.invoiceType||'').includes('quot') || String(bill.invoiceType||'').includes('estimate'))
-                            && !['accepted', 'cancelled', 'converted'].includes(String(bill.status || '').toLowerCase())
-                            ? { label: 'Mark Accepted', onClick: () => handleStatusChange(bill, 'accepted') } : null,
+                            && !['cancelled', 'converted'].includes(String(bill.status || '').toLowerCase())
+                            ? {
+                              label: String(bill.status || '').toLowerCase() === 'accepted' ? '✓ Accepted (current)' : 'Mark Accepted',
+                              onClick: () => changeStatus(bill, 'accepted'),
+                            } : null,
                           isPaymentDocType(bill.invoiceType) && (status === 'overdue' || status === 'unpaid' || status === 'partial') && ((bill.totalAmount || 0) - (bill.paidAmount || 0) > 0.01)
                             ? { label: 'Send Reminder', onClick: () => sendReminder({ ...bill, clientPhone: getClientPhone(bill) }) } : null,
                           { label: 'Ariba SES follow-up', onClick: () => {

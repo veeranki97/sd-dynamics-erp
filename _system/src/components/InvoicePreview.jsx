@@ -40,30 +40,34 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
       || (details?.placeOfSupply && businessState && details.placeOfSupply.toLowerCase() !== businessState)
       || (businessState && clientState && businessState !== clientState));
   
-  // P0: SHA-256 style fingerprint (sync fallback using simple hash of key fields;
-  // parent may pass a true crypto digest via documentFingerprint prop)
+  // P0: SHA-256 style fingerprint (debounced so typing never triggers
+  // a follow-up full preview re-render flash on every keystroke)
   const [autoFingerprint, setAutoFingerprint] = React.useState('');
   React.useEffect(() => {
-    if (documentFingerprint) { setAutoFingerprint(documentFingerprint); return; }
-    const payload = JSON.stringify({
-      inv: details?.invoiceNumber, date: details?.invoiceDate,
-      client: client?.name, gstin: client?.gstin, total: totals?.total,
-      items: (items || []).map(i => [i.name, i.quantity, i.rate, i.hsn]),
-    });
-    (async () => {
-      try {
-        const buf = new TextEncoder().encode(payload);
-        const hash = await crypto.subtle.digest('SHA-256', buf);
-        const hex = Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
-        setAutoFingerprint(hex);
-      } catch {
-        // Fallback non-crypto fingerprint
-        let h = 0;
-        for (let i = 0; i < payload.length; i++) h = ((h << 5) - h) + payload.charCodeAt(i) | 0;
-        setAutoFingerprint('local-' + Math.abs(h).toString(16));
-      }
-    })();
-  }, [documentFingerprint, details?.invoiceNumber, details?.invoiceDate, client?.name, totals?.total, items]);
+    if (documentFingerprint) { setAutoFingerprint(documentFingerprint); return undefined; }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const payload = JSON.stringify({
+        inv: details?.invoiceNumber, date: details?.invoiceDate,
+        client: client?.name, gstin: client?.gstin, total: totals?.total,
+        items: (items || []).map(i => [i.name, i.quantity, i.rate, i.hsn]),
+      });
+      (async () => {
+        try {
+          const buf = new TextEncoder().encode(payload);
+          const hash = await crypto.subtle.digest('SHA-256', buf);
+          const hex = Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+          if (!cancelled) setAutoFingerprint(hex);
+        } catch {
+          // Fallback non-crypto fingerprint
+          let h = 0;
+          for (let i = 0; i < payload.length; i++) h = ((h << 5) - h) + payload.charCodeAt(i) | 0;
+          if (!cancelled) setAutoFingerprint('local-' + Math.abs(h).toString(16));
+        }
+      })();
+    }, 220);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [documentFingerprint, details?.invoiceNumber, details?.invoiceDate, client?.name, client?.gstin, totals?.total, items]);
   const documentFingerprintResolved = documentFingerprint || autoFingerprint;
 
   const typeConfig = INVOICE_TYPES[invoiceType] || INVOICE_TYPES['tax-invoice'];
@@ -242,11 +246,15 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
       currency: 'INR',
       note: 'Payment for ' + (details?.invoiceNumber || 'Invoice'),
     });
-    if (!upiUrl) { setQrDataUrl(''); return; }
-    QRCode.toDataURL(upiUrl, { width: 120, margin: 1, errorCorrectionLevel: 'M' })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''));
-  }, [showUPI, upiId, profile?.businessName, upiAmount, totalForQr, details?.invoiceNumber, currencySymbol, hideMoneyOnDc]);
+    if (!upiUrl) { setQrDataUrl(''); return undefined; }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      QRCode.toDataURL(upiUrl, { width: 120, margin: 1, errorCorrectionLevel: 'M' })
+        .then(url => { if (!cancelled) setQrDataUrl(url); })
+        .catch(() => { if (!cancelled) setQrDataUrl(''); });
+    }, 220);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [isNonPayableDoc, showUPI, upiId, profile?.businessName, upiAmount, totalForQr, details?.invoiceNumber, currencySymbol, hideMoneyOnDc]);
 
   const accentColors = {
     'tax-invoice': '#1e40af',
@@ -1919,4 +1927,4 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
   );
 });
 
-export default InvoicePreview;
+export default React.memo(InvoicePreview);

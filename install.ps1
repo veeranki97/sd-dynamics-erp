@@ -1,17 +1,22 @@
-# SD Dynamics V.10 - One-line PowerShell Web Installer
-# Usage: irm https://raw.githubusercontent.com/veeranki97/SD-Dynamics-V.10/main/install.ps1 | iex
+# SD Dynamics ERP - One-line PowerShell Web Installer
+# Usage: irm https://raw.githubusercontent.com/veeranki97/sd-dynamics-erp/main/install.ps1 | iex
 
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '   SD Dynamics V.10 - Fast One-Click Installer' -ForegroundColor Cyan
+Write-Host '   SD Dynamics ERP - Fast One-Click Installer' -ForegroundColor Cyan
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ''
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\SD Dynamics'
-$zipUrl = 'https://github.com/veeranki97/SD-Dynamics-V.10/releases/latest/download/SD-Dynamics-V.10.zip'
+# Resolve latest release update ZIP dynamically (matches SD-Dynamics-vX.Y.Z-update.zip)
+$releaseApi = 'https://api.github.com/repos/veeranki97/sd-dynamics-erp/releases/latest'
+$rel = Invoke-RestMethod -Uri $releaseApi -Headers @{ 'User-Agent' = 'SDDynamics-Installer' } -TimeoutSec 20
+$zipAsset = $rel.assets | Where-Object { $_.name -like '*update*.zip' -or $_.name -like '*.zip' } | Select-Object -First 1
+if (-not $zipAsset) { throw "No ZIP asset found on latest release $($rel.tag_name). Download the Setup .exe from https://github.com/veeranki97/sd-dynamics-erp/releases/latest" }
+$zipUrl = $zipAsset.browser_download_url
 $tmpZip = Join-Path $env:TEMP "SD-Dynamics-Setup-$([Guid]::NewGuid().ToString('N')).zip"
 $tmpExtract = Join-Path $env:TEMP "SD-Dynamics-Extract-$([Guid]::NewGuid().ToString('N'))"
 
@@ -58,6 +63,6 @@ if (Test-Path $installWinScript) {
 
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Cyan
-Write-Host '   SD Dynamics V.10 Installation Complete!' -ForegroundColor Green
+Write-Host '   SD Dynamics ERP Installation Complete!' -ForegroundColor Green
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Host ''

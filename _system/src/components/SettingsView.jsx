@@ -2703,6 +2703,39 @@ function BackupAndTrashPanel() {
             }}>
             Encrypted Export
           </button>
+          <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', margin: 0 }} title="Restore an AES-256-GCM .sdbak.enc backup file (takes a safety snapshot first)">
+            Restore Encrypted
+            <input type="file" accept=".enc,.json" style={{ display: 'none' }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                const pw = window.prompt(`Enter the password for "${file.name}" to restore.\nA safety backup of current data is saved first.`);
+                if (!pw) return;
+                try {
+                  setProg({ open: true, title: 'Restoring encrypted backup…', message: 'Decrypting & restoring all collections (incl. HRM)…', progress: 50, state: 'running' });
+                  const envelope = JSON.parse(await file.text());
+                  const r = await fetch('/api/backups/restore-encrypted', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(sessionStorage.getItem('sd_session_token') ? { 'X-SD-Session': sessionStorage.getItem('sd_session_token') } : {}),
+                    },
+                    body: JSON.stringify({ password: pw, envelope }),
+                  });
+                  const j = await r.json().catch(() => ({}));
+                  if (!r.ok || !j.ok) throw new Error(j.error || 'Restore failed');
+                  const totalDocs = Object.values(j.restored || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+                  const totalHrm = Object.values(j.hrmRestored || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+                  setProg({ open: true, title: 'Restore Complete', message: `Restored ${totalDocs} business + ${totalHrm} HRM record(s). Your PIN & SMTP settings were kept safe.`, progress: 100, state: 'done' });
+                  toast(`Encrypted backup restored (${totalDocs} docs, ${totalHrm} HRM)`, 'success');
+                  loadAll();
+                } catch (err) {
+                  setProg({ open: true, title: 'Restore Failed', message: err?.message || 'Wrong password or corrupted file', progress: 100, state: 'error' });
+                  toast('Restore failed: ' + (err?.message || 'error'), 'error');
+                }
+              }} />
+          </label>
           <button className="btn btn-secondary btn-sm"
             onClick={async () => {
             try {
