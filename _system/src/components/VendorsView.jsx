@@ -49,6 +49,7 @@ const STATE_BY_CODE = {
 
 const emptyVendorForm = {
   name: '',
+  parentGroup: '',
   contactPerson: '',
   gstin: '',
   pan: '',
@@ -92,6 +93,7 @@ export default function VendorsView() {
   const [purchases, setPurchases] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [search, setSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
   const [expandedVendor, setExpandedVendor] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [formVendor, setFormVendor] = useState({ ...emptyVendorForm });
@@ -299,17 +301,28 @@ export default function VendorsView() {
     return [...set];
   }, [vendors, purchases, expenses]);
 
+  const vendorGroupOptions = useMemo(() => {
+    const s = new Set();
+    vendors.forEach(v => { if (v?.parentGroup && String(v.parentGroup).trim()) s.add(String(v.parentGroup).trim()); });
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [vendors]);
+
   const filteredVendorNames = useMemo(() => {
-    if (!search.trim()) return allVendorNames;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
     return allVendorNames.filter(name => {
       const v = vendors.find(item => item.name.toLowerCase() === name.toLowerCase());
+      if (groupFilter) {
+        const g = (v?.parentGroup && String(v.parentGroup).trim()) || name;
+        if (g.toLowerCase() !== groupFilter.toLowerCase()) return false;
+      }
+      if (!q) return true;
       return name.toLowerCase().includes(q)
+        || (v?.parentGroup && String(v.parentGroup).toLowerCase().includes(q))
         || (v?.gstin && v.gstin.toLowerCase().includes(q))
         || (v?.city && v.city.toLowerCase().includes(q))
         || (v?.phone && v.phone.toLowerCase().includes(q));
     });
-  }, [allVendorNames, search, vendors]);
+  }, [allVendorNames, search, groupFilter, vendors]);
 
   const sortedVendors = useMemo(() => {
     return [...filteredVendorNames].sort((a, b) => {
@@ -511,7 +524,7 @@ export default function VendorsView() {
         docTitle: 'VENDOR STATEMENT',
         docNumber: vendorName,
       });
-      drawUniversalDocFooter(doc, { label: 'Vendor Statement', pageW, marginX: marginL });
+      drawUniversalDocFooter(doc, { label: 'Vendor Statement', pageW, marginX: marginL, profile: profile || {} });
 
       doc.save(`Vendor-Statement-${vendorName.replace(/[^\w]+/g, '-')}.pdf`);
       toast('Vendor Statement downloaded', 'success');
@@ -792,15 +805,27 @@ export default function VendorsView() {
             <Search size={16} className="search-icon" />
             <input
               type="text"
-              placeholder="Search vendor, GSTIN, city, phone..."
+              placeholder="Search vendor, group, GSTIN, city, phone..."
               value={search}
               onChange={e => setSearch(e.target.value)}
               className="search-input"
               style={{ width: '100%' }}
             />
           </div>
-          {search && (
-            <button type="button" className="icon-btn icon-btn-red" onClick={() => setSearch('')} title="Clear" aria-label="Clear search">
+          {vendorGroupOptions.length > 0 && (
+            <select
+              className="filter-select"
+              value={groupFilter}
+              onChange={e => setGroupFilter(e.target.value)}
+              style={{ width: 170, flexShrink: 0 }}
+              title="Filter vendors by Parent Group"
+            >
+              <option value="">All Vendor Groups</option>
+              {vendorGroupOptions.map(g => <option key={g} value={g}>{g}</option>)}
+            </select>
+          )}
+          {(search || groupFilter) && (
+            <button type="button" className="icon-btn icon-btn-red" onClick={() => { setSearch(''); setGroupFilter(''); }} title="Clear" aria-label="Clear search">
               <X size={14} />
             </button>
           )}
@@ -1077,6 +1102,16 @@ export default function VendorsView() {
                     placeholder="e.g. Rajesh Kumar"
                     value={formVendor.contactPerson} 
                     onChange={e => setFormVendor({ ...formVendor, contactPerson: e.target.value })} 
+                  />
+                </div>
+                <div className="form-group" style={{ gridColumn: 'span 3' }}>
+                  <label className="form-label">Parent Group (optional — roll up multiple state GSTINs)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. Tata Power, Adani, Krishna Polymers Group"
+                    value={formVendor.parentGroup || ''}
+                    onChange={e => setFormVendor({ ...formVendor, parentGroup: e.target.value })}
                   />
                 </div>
 

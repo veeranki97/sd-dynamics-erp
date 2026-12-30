@@ -38,6 +38,8 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
   const [clients, setClients] = useState([]);
   const [bills, setBills] = useState([]);
   const [search, setSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
+  const [sortBy, setSortBy] = useState('due_desc');
   const [expandedClient, setExpandedClient] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [modalClient, setModalClient] = useState(null);
@@ -411,7 +413,7 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
         docTitle: 'CLIENT STATEMENT',
         docNumber: clientName,
       });
-      drawUniversalDocFooter(doc, { label: 'Client Statement', pageW, marginX: marginL });
+      drawUniversalDocFooter(doc, { label: 'Client Statement', pageW, marginX: marginL, profile: profileForStatement || {} });
 
       doc.save(`statement-${clientName.replace(/[^\w]+/g, '-')}-${new Date().toISOString().split('T')[0]}.pdf`);
       toast('Statement PDF generated', 'success');
@@ -667,14 +669,27 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
     return map;
   }, [clients]);
 
+  const parentGroupOptions = useMemo(() => {
+    const s = new Set();
+    for (const c of (clients || [])) {
+      if (c?.parentGroup && String(c.parentGroup).trim()) s.add(String(c.parentGroup).trim());
+    }
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [clients]);
+
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return allClientNames;
     return allClientNames.filter(name => {
-      if (String(name || '').toLowerCase().includes(q)) return true;
       const saved = clientByName.get(String(name || '').toLowerCase());
+      if (groupFilter) {
+        const g = (saved?.parentGroup && String(saved.parentGroup).trim()) || name;
+        if (String(g).toLowerCase() !== groupFilter.toLowerCase()) return false;
+      }
+      if (!q) return true;
+      if (String(name || '').toLowerCase().includes(q)) return true;
       if (saved) {
         const haystack = [
+          saved.parentGroup,
           saved.gstin,
           saved.pan,
           saved.partyCode,
@@ -696,13 +711,25 @@ export default function ClientsView({ onEdit, onDuplicate, onNew }) {
         || String(b.clientPhone || b.data?.client?.phone || '').toLowerCase().includes(q)
       );
     });
-  }, [search, allClientNames, clientByName, billsByClient]);
+  }, [search, groupFilter, allClientNames, clientByName, billsByClient]);
 
-  // Sort by outstanding amount
+  // Sort clients by selected option
   const sortedClients = [...filteredClients].sort((a, b) => {
     const sa = getClientStats(a);
     const sb = getClientStats(b);
-    return sb.unpaid - sa.unpaid;
+    switch (sortBy) {
+      case 'name_asc': return String(a || '').localeCompare(String(b || ''), undefined, { sensitivity: 'base' });
+      case 'name_desc': return String(b || '').localeCompare(String(a || ''), undefined, { sensitivity: 'base' });
+      case 'billed_desc': return (sb.total || 0) - (sa.total || 0);
+      case 'invoices_desc': return (sb.count || 0) - (sa.count || 0);
+      case 'group_asc': {
+        const ga = String(clientByName[a]?.parentGroup || a || '');
+        const gb = String(clientByName[b]?.parentGroup || b || '');
+        return ga.localeCompare(gb, undefined, { sensitivity: 'base' });
+      }
+      case 'due_desc':
+      default: return (sb.unpaid || 0) - (sa.unpaid || 0);
+    }
   });
 
   const handleDeleteClient = async (id) => {
@@ -940,11 +967,38 @@ Regards`;
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%' }}>
           <div className="search-box" style={{ flex: '1 1 auto', minWidth: 140, maxWidth: 'none', width: 'auto' }}>
             <Search size={16} className="search-icon" />
-            <input type="text" placeholder="Search clients, GSTIN, city, phone..." value={search}
+            <input type="text" placeholder="Search clients, parent group, GSTIN, city, phone..." value={search}
               onChange={e => setSearch(e.target.value)} className="search-input" style={{ width: '100%' }} />
           </div>
-          {search && (
-            <button type="button" className="icon-btn icon-btn-red" onClick={() => setSearch('')} title="Clear" aria-label="Clear search">
+          {parentGroupOptions.length > 0 && (
+            <select
+              className="filter-select"
+              value={groupFilter}
+              onChange={e => setGroupFilter(e.target.value)}
+              style={{ width: 170, flexShrink: 0 }}
+              title="Filter clients by Parent Group"
+            >
+              <option value="">All Parent Groups</option>
+              {parentGroupOptions.map(g => <option key={g} value={g}>{g}</option>)}
+            </select>
+          )}
+          <select
+            className="filter-select"
+            value={sortBy}
+            onChange={e => setSortBy(e.target.value)}
+            style={{ width: 165, flexShrink: 0 }}
+            aria-label="Sort clients by"
+            title="Sort clients"
+          >
+            <option value="due_desc">Sort: Highest due</option>
+            <option value="billed_desc">Sort: Highest billed</option>
+            <option value="invoices_desc">Sort: Most invoices</option>
+            <option value="name_asc">Sort: Name (A–Z)</option>
+            <option value="name_desc">Sort: Name (Z–A)</option>
+            <option value="group_asc">Sort: Parent Group</option>
+          </select>
+          {(search || groupFilter) && (
+            <button type="button" className="icon-btn icon-btn-red" onClick={() => { setSearch(''); setGroupFilter(''); }} title="Clear" aria-label="Clear search">
               <X size={14} />
             </button>
           )}

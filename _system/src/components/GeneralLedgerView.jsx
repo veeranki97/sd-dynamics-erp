@@ -30,17 +30,32 @@ function humanGlRef(j) {
   return cleanPdfText(label);
 }
 
-function fileStem(party) {
+function fileStem(party, partyGroup = '') {
   if (party) {
     return ('Statement-' + cleanPdfText(party).replace(/[\\/:*?"<>|]+/g, '-')).slice(0, 48);
+  }
+  if (partyGroup) {
+    return ('Group-Statement-' + cleanPdfText(partyGroup).replace(/[\\/:*?"<>|]+/g, '-')).slice(0, 48);
   }
   return 'General-Ledger';
 }
 
+function isVendorRecord(c) {
+  return Boolean(c?.isVendor || c?.type === 'vendor' || c?.partyType === 'vendor');
+}
+
+function collectPartyAliases(c) {
+  return [c?.name, c?.businessName, c?.companyName]
+    .map((x) => cleanPdfText(x))
+    .filter(Boolean);
+}
+
 export default function GeneralLedgerView({ embedded = false } = {}) {
   const [rows, setRows] = useState([]);
+  const [partiesList, setPartiesList] = useState([]);
   const [account, setAccount] = useState('');
   const [party, setParty] = useState('');
+  const [partyGroupKey, setPartyGroupKey] = useState('');
   const [mode, setMode] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -52,9 +67,10 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       const raw = sessionStorage.getItem('sd_ledger_wo_filter');
       if (raw) setWoFilter(JSON.parse(raw));
     } catch { /* */ }
-    Promise.all([getProfile().catch(() => null), getAllJournals()])
-      .then(([prof, js]) => {
+    Promise.all([getProfile().catch(() => null), getAllJournals(), getAllClients().catch(() => [])])
+      .then(([prof, js, allParties]) => {
         setProfile(prof || null);
+        setPartiesList(Array.isArray(allParties) ? allParties : []);
         const flat = [];
         const active = effectiveGlJournals(filterJournalsByProfile(js || [], prof));
         active.forEach((j) => {
@@ -85,13 +101,71 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       .catch(() => toast('Failed to load journals', 'error'));
   }, []);
 
+  const groupIndex = useMemo(() => {
+    const buildBucket = (kind, items) => {
+      const map = new Map();
+      items.forEach((c) => {
+        const gRaw = cleanPdfText(c?.parentGroup || '');
+        if (!gRaw) return;
+        const norm = gRaw.toLowerCase();
+        const key = `${kind}:${norm}`;
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            kind,
+            label: gRaw,
+            memberNames: [],
+            memberNamesSeen: new Set(),
+            memberNamesLower: new Set(),
+            gstins: new Set(),
+            emails: [],
+            memberCount: 0,
+          });
+        }
+        const entry = map.get(key);
+        entry.memberCount += 1;
+        const primary = cleanPdfText(c?.name || c?.businessName || c?.companyName || '');
+        if (primary && !entry.memberNamesSeen.has(primary.toLowerCase())) {
+          entry.memberNamesSeen.add(primary.toLowerCase());
+          entry.memberNames.push(primary);
+        }
+        collectPartyAliases(c).forEach((alias) => entry.memberNamesLower.add(alias.toLowerCase()));
+        const gstin = cleanPdfText(c?.gstin || '').toUpperCase();
+        if (gstin) entry.gstins.add(gstin);
+        const mail = String(c?.email || c?.Email || c?.mail || '').trim();
+        if (mail && mail.includes('@') && !entry.emails.includes(mail)) entry.emails.push(mail);
+      });
+      return [...map.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+    };
+
+    const clientGroups = buildBucket('client', partiesList.filter((c) => !isVendorRecord(c)));
+    const vendorGroups = buildBucket('vendor', partiesList.filter((c) => isVendorRecord(c)));
+    const byKey = new Map();
+    [...clientGroups, ...vendorGroups].forEach((g) => byKey.set(g.key, g));
+    return { clientGroups, vendorGroups, byKey };
+  }, [partiesList]);
+
+  const activeGroup = partyGroupKey ? (groupIndex.byKey.get(partyGroupKey) || null) : null;
+  const activeGroupLabel = activeGroup ? activeGroup.label : '';
+  const isStatement = Boolean(party || activeGroup);
+  const isGroupOnly = Boolean(activeGroup && !party);
+  const statementLabel = party
+    ? (activeGroup ? `${party} (${activeGroup.label})` : party)
+    : activeGroupLabel;
+
   const ledgerPartyOptions = useMemo(() => {
+    if (activeGroup) {
+      return [...activeGroup.memberNames].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    }
     const names = rows.map((row) => String(row.party || '').trim()).filter(Boolean);
     return [...new Set(names)].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-  }, [rows]);
+  }, [rows, activeGroup]);
 
-  const filtered = useMemo(() => {
-    return rows.filter((r) => {
+  const rowMatchesBase = useMemo(() => {
+    const accountQ = account.trim().toLowerCase();
+    const partyQ = party.trim().toLowerCase();
+    const memberLowers = activeGroup ? [...activeGroup.memberNamesLower] : null;
+    return (r) => {
       if (woFilter) {
         const wid = String(woFilter.workOrderId || '').trim();
         const wno = String(woFilter.woNumber || '').trim();
@@ -111,26 +185,65 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         );
         if (!hit) return false;
       }
-      if (account && !(r.account || '').toLowerCase().includes(account.toLowerCase())) return false;
+      if (accountQ && !(r.account || '').toLowerCase().includes(accountQ)) return false;
+      if (memberLowers) {
+        const rParty = String(r.party || '').trim().toLowerCase();
+        const rNarr = String(r.narration || '').toLowerCase();
+        const groupHit = memberLowers.some((m) =>
+          rParty === m ||
+          (m.length >= 3 && rParty.includes(m)) ||
+          (m.length >= 4 && rNarr.includes(m))
+        );
+        if (!groupHit) return false;
+      }
       if (
-        party &&
-        !(r.party || '').toLowerCase().includes(party.toLowerCase()) &&
-        !(r.narration || '').toLowerCase().includes(party.toLowerCase())
+        partyQ &&
+        !(r.party || '').toLowerCase().includes(partyQ) &&
+        !(r.narration || '').toLowerCase().includes(partyQ)
       )
         return false;
       if (mode === 'party' && !r.party) return false;
+      return true;
+    };
+  }, [account, party, activeGroup, mode, woFilter]);
+
+  const openingBalance = useMemo(() => {
+    if (!isStatement || !dateFrom) return 0;
+    return rows.reduce((sum, r) => {
+      if (!rowMatchesBase(r)) return sum;
+      if (!r.date || r.date >= dateFrom) return sum;
+      return sum + (Number(r.debit) || 0) - (Number(r.credit) || 0);
+    }, 0);
+  }, [rows, rowMatchesBase, isStatement, dateFrom]);
+
+  const filtered = useMemo(() => {
+    const out = rows.filter((r) => {
+      if (!rowMatchesBase(r)) return false;
       if (dateFrom && r.date && r.date < dateFrom) return false;
       if (dateTo && r.date && r.date > dateTo) return false;
       return true;
     });
-  }, [rows, account, party, mode, dateFrom, dateTo, woFilter]);
+    if (isStatement) {
+      return [...out].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    }
+    return out;
+  }, [rows, rowMatchesBase, dateFrom, dateTo, isStatement]);
+
+  const rowsWithRunning = useMemo(() => {
+    if (!isStatement) return filtered;
+    let run = openingBalance;
+    return filtered.map((r) => {
+      run += (Number(r.debit) || 0) - (Number(r.credit) || 0);
+      return { ...r, _runningBal: run };
+    });
+  }, [filtered, isStatement, openingBalance]);
 
   const partyTotals = useMemo(() => {
-    if (!party) return null;
+    if (!isStatement) return null;
     const dr = filtered.reduce((s, r) => s + (Number(r.debit) || 0), 0);
     const cr = filtered.reduce((s, r) => s + (Number(r.credit) || 0), 0);
-    return { dr, cr, bal: dr - cr };
-  }, [filtered, party]);
+    return { opening: openingBalance, dr, cr, bal: openingBalance + dr - cr };
+  }, [filtered, isStatement, openingBalance]);
 
   const companyName = () =>
     cleanPdfText(profile?.businessName || profile?.name || 'SAI DURGA');
@@ -138,8 +251,8 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
   /** Direct download PDF with forced filename (jsPDF) — no print dialog name issue. */
   const buildLedgerPdf = () => {
     try {
-      const stem = fileStem(party);
-      const landscape = !party;
+      const stem = fileStem(party, activeGroupLabel);
+      const landscape = !isStatement;
       const doc = new jsPDF({
         orientation: landscape ? 'landscape' : 'portrait',
         unit: 'mm',
@@ -180,20 +293,52 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       }
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
-      doc.text(party ? 'STATEMENT OF ACCOUNT' : 'GENERAL LEDGER', pageW / 2, y, { align: 'center' });
+      doc.text(
+        isGroupOnly ? 'GROUP STATEMENT OF ACCOUNT' : isStatement ? 'STATEMENT OF ACCOUNT' : 'GENERAL LEDGER',
+        pageW / 2,
+        y,
+        { align: 'center' }
+      );
       y += 6;
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
-      if (party) {
-        doc.text('Party: ' + cleanPdfText(party), margin, y);
+      if (isStatement) {
+        const headLabel = isGroupOnly
+          ? `Group: ${cleanPdfText(activeGroupLabel)} (${activeGroup.kind === 'vendor' ? 'Vendor' : 'Client'} · ${activeGroup.memberCount} ${activeGroup.memberCount === 1 ? 'party' : 'parties'})`
+          : `Party: ${cleanPdfText(statementLabel)}`;
+        doc.text(headLabel, margin, y);
         if (partyTotals) {
           const balTxt =
             'Closing: Rs. ' +
             Math.abs(partyTotals.bal).toLocaleString('en-IN', { minimumFractionDigits: 2 }) +
-            (partyTotals.bal > 0 ? ' Due' : partyTotals.bal < 0 ? ' Credit' : ' Paid');
+            (partyTotals.bal > 0 ? ' Dr' : partyTotals.bal < 0 ? ' Cr' : ' Nil');
           doc.text(balTxt, pageW - margin, y, { align: 'right' });
         }
-        y += 6;
+        y += 4.6;
+        if (isGroupOnly && activeGroup.memberNames.length) {
+          doc.setFontSize(7.2);
+          doc.setTextColor(71, 85, 105);
+          const membersLine = 'Members: ' + activeGroup.memberNames.join(', ');
+          const mLines = doc.splitTextToSize(membersLine, pageW - margin * 2).slice(0, 2);
+          mLines.forEach((ln) => {
+            doc.text(cleanPdfText(ln), margin, y);
+            y += 3.5;
+          });
+          doc.setTextColor(17, 24, 39);
+          doc.setFontSize(9);
+        }
+        if (dateFrom || dateTo) {
+          doc.setFontSize(7.8);
+          doc.setTextColor(71, 85, 105);
+          doc.text(
+            `Period: ${dateFrom || 'Beginning'} to ${dateTo || 'Today'}`,
+            margin,
+            y
+          );
+          doc.setTextColor(17, 24, 39);
+          doc.setFontSize(9);
+          y += 4.5;
+        }
       }
       doc.setDrawColor(30, 58, 95);
       doc.setLineWidth(0.4);
@@ -201,10 +346,10 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       y += 5;
 
       // Dedicated, non-overlapping column positions and safe width caps.
-      const colX = party
+      const colX = isStatement
         ? [margin, margin + 23, pageW - margin - 66, pageW - margin - 33, pageW - margin]
         : [margin, margin + 21, margin + 61, margin + 103, margin + 195, pageW - margin - 34, pageW - margin];
-      const narrMaxW = party ? (pageW - margin - 70 - (margin + 23)) : 86;
+      const narrMaxW = isStatement ? (pageW - margin - 70 - (margin + 23)) : 86;
       const partyMaxW = 37;
       const accountMaxW = 37;
       const refMaxW = 33;
@@ -265,7 +410,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         return lines.slice(0, maxLines);
       };
 
-      const headers = party
+      const headers = isStatement
         ? ['Date', 'Particulars', 'Debit', 'Credit', 'Balance']
         : ['Date', 'Account', 'Party', 'Narration', 'Ref', 'Debit', 'Credit'];
 
@@ -274,7 +419,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         doc.setFontSize(8);
         doc.setTextColor(17, 24, 39);
         headers.forEach((h, i) => {
-          const isNumCol = i >= headers.length - (party ? 3 : 2);
+          const isNumCol = i >= headers.length - (isStatement ? 3 : 2);
           doc.text(h, colX[i], y, isNumCol ? { align: 'right' } : undefined);
         });
         y += 3.5;
@@ -286,12 +431,26 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       };
       drawHeader();
 
-      const sorted = party
+      const sorted = isStatement
         ? [...filtered].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
         : filtered;
-      let run = 0;
+      let run = isStatement ? openingBalance : 0;
       const fmt = (n) =>
         Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      if (isStatement && (dateFrom || openingBalance !== 0)) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(51, 65, 85);
+        doc.text(fitSingleLine(dateFrom || 'Opening', 21, 7.5), colX[0], y);
+        doc.text('Opening Balance (b/f)', colX[1], y);
+        if (openingBalance > 0) doc.text(fmt(openingBalance), colX[2], y, { align: 'right' });
+        if (openingBalance < 0) doc.text(fmt(Math.abs(openingBalance)), colX[3], y, { align: 'right' });
+        doc.text(fmt(Math.abs(openingBalance)) + (openingBalance > 0 ? ' Dr' : openingBalance < 0 ? ' Cr' : ''), colX[4], y, { align: 'right' });
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(17, 24, 39);
+        y += 5.4;
+      }
 
       let pageDr = 0;
       let pageCr = 0;
@@ -306,7 +465,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.2);
         doc.setTextColor(17, 24, 39);
-        if (party) {
+        if (isStatement) {
           doc.text('Page subtotal', colX[1], y);
           doc.text(fmt(pageDr), colX[2], y, { align: 'right' });
           doc.text(fmt(pageCr), colX[3], y, { align: 'right' });
@@ -326,8 +485,11 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       sorted.forEach((r) => {
         const dr = Number(r.debit) || 0;
         const cr = Number(r.credit) || 0;
-        if (party) {
-          const narrLines = wrapLines(r.narration || r.account || '—', narrMaxW, 7.5, 2);
+        if (isStatement) {
+          const particularsText = isGroupOnly && r.party
+            ? `${r.party} - ${r.narration || r.account || '-'}`
+            : (r.narration || r.account || '—');
+          const narrLines = wrapLines(particularsText, narrMaxW, 7.5, 2);
           const rowH = Math.max(5.6, narrLines.length * 3.8 + 1.8);
           if (y + rowH + 12 > pageH - footerReserve) {
             drawPageTotals();
@@ -345,7 +507,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
           narrLines.forEach((ln, i) => doc.text(ln, colX[1], y + i * 3.8));
           if (dr) doc.text(fmt(dr), colX[2], y, { align: 'right' });
           if (cr) doc.text(fmt(cr), colX[3], y, { align: 'right' });
-          doc.text(fmt(Math.abs(run)), colX[4], y, { align: 'right' });
+          doc.text(fmt(Math.abs(run)) + (run > 0 ? ' Dr' : run < 0 ? ' Cr' : ''), colX[4], y, { align: 'right' });
           y += rowH;
         } else {
           const narrLines = wrapLines(r.narration || '—', narrMaxW, 7, 3);
@@ -374,7 +536,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         }
       });
 
-      if (party) {
+      if (isStatement) {
         if (y + 14 > pageH - footerReserve) {
           doc.addPage();
           y = margin;
@@ -393,7 +555,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         );
       }
 
-      if (!party) {
+      if (!isStatement) {
         const grandTotalsReserve = 18;
         if (y + grandTotalsReserve > pageH - footerReserve) {
           if (pageDr || pageCr) drawPageTotals();
@@ -420,9 +582,10 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
 
       const pageCount = doc.internal.getNumberOfPages();
       const genLine =
-        'Computer-generated General Ledger · SD Dynamics v2.5.15 · ' +
+        (isStatement ? 'Computer-generated Statement of Account' : 'Computer-generated General Ledger') +
+        '  ·  ' +
         company +
-        ' · ' +
+        '  ·  Generated ' +
         new Date().toLocaleDateString('en-IN');
       for (let p = 1; p <= pageCount; p++) {
         doc.setPage(p);
@@ -430,12 +593,12 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         doc.setLineWidth(0.22);
         doc.line(margin, pageH - 11.5, pageW - margin, pageH - 11.5);
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.4);
+        doc.setFontSize(6.6);
         doc.setTextColor(100, 116, 139);
         doc.text(genLine, margin, pageH - 8);
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(17, 24, 39);
-        doc.text('Page ' + p + ' of ' + pageCount + '  ·  Subject to local jurisdiction', pageW - margin, pageH - 8, { align: 'right' });
+        doc.text('Page ' + p + ' of ' + pageCount, pageW - margin, pageH - 8, { align: 'right' });
         doc.setTextColor(17, 24, 39);
       }
 
@@ -456,26 +619,30 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
   };
 
   const emailStatement = async () => {
-    if (!party || !String(party).trim()) {
-      toast('Enter a party / client name in the filter first', 'warning');
+    if (!isStatement) {
+      toast('Select a Party Group or enter a party / client name first', 'warning');
       return;
     }
     let to = '';
     try {
-      const list = await getAllClients().catch(() => []);
-      const p = String(party).trim().toLowerCase();
-      const match = (list || []).find((c) => {
-        const n = String(c.name || '').trim().toLowerCase();
-        const b = String(c.businessName || '').trim().toLowerCase();
-        return n === p || b === p || n.includes(p) || b.includes(p);
-      });
-      to = String(match?.email || match?.Email || match?.mail || '').trim();
+      if (party && String(party).trim()) {
+        const list = partiesList.length ? partiesList : await getAllClients().catch(() => []);
+        const p = String(party).trim().toLowerCase();
+        const match = (list || []).find((c) => {
+          const n = String(c.name || '').trim().toLowerCase();
+          const b = String(c.businessName || '').trim().toLowerCase();
+          return n === p || b === p || n.includes(p) || b.includes(p);
+        });
+        to = String(match?.email || match?.Email || match?.mail || '').trim();
+      } else if (activeGroup && activeGroup.emails.length) {
+        to = activeGroup.emails[0];
+      }
     } catch { /* */ }
     if (!to || !to.includes('@')) {
       to = String((await promptForEmail(to || '')) || '').trim();
     }
     if (!to || !to.includes('@')) {
-      toast('No email for this party — add on Clients or enter when prompted', 'warning');
+      toast('No email for this party/group — add on Clients/Vendors or enter when prompted', 'warning');
       return;
     }
     toast('Building statement PDF…', 'info', 2000);
@@ -492,7 +659,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
     } catch { /* */ }
     const templates = await loadEmailTemplates();
     const vars = {
-      clientName: party,
+      clientName: statementLabel,
       companyName: companyName || 'Company',
       invoiceNumber: '',
       amount: partyTotals ? String(partyTotals.bal) : '',
@@ -501,8 +668,8 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
       poNumber: '',
     };
     const resolved = resolveEmailTemplate(templates, 'statement', vars, {
-      subject: 'Account Statement – ' + party + ' | ' + (companyName || 'Company'),
-      body: 'Dear ' + party + ',\n\nPlease find attached your account statement.\n\nBest regards,\n' + (companyName || ''),
+      subject: `${isGroupOnly ? 'Group Account Statement' : 'Account Statement'} – ${statementLabel} | ${companyName || 'Company'}`,
+      body: `Dear ${statementLabel},\n\nPlease find attached your ${isGroupOnly ? 'consolidated group ' : ''}account statement.\n\nBest regards,\n${companyName || ''}`,
     });
     const body = resolved.body.replace(/\\n/g, '\n');
     toast('Sending statement…', 'info', 2000);
@@ -522,18 +689,36 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
   };
 
   const exportCsv = () => {
-    const headers = ['Date', 'Account', 'Party', 'Narration', 'Ref', 'Debit', 'Credit'];
-    const lines = filtered.map((r) =>
-      [r.date, r.account, r.party || '', r.narration || '', r.refId || '', r.debit || 0, r.credit || 0]
-        .map((x) => '"' + String(x).replace(/"/g, '""') + '"')
-        .join(',')
-    );
+    const csvCell = (x) => '"' + String(x ?? '').replace(/"/g, '""') + '"';
+    const headers = isStatement
+      ? ['Date', 'Account', 'Party', 'Narration', 'Ref', 'Debit', 'Credit', 'Balance']
+      : ['Date', 'Account', 'Party', 'Narration', 'Ref', 'Debit', 'Credit'];
+    const lines = [];
+    if (isStatement && (dateFrom || openingBalance !== 0)) {
+      lines.push(
+        [dateFrom || 'Opening', '', activeGroupLabel || party, 'Opening Balance (b/f)', '', openingBalance > 0 ? openingBalance : 0, openingBalance < 0 ? Math.abs(openingBalance) : 0, openingBalance.toFixed(2)]
+          .map(csvCell)
+          .join(',')
+      );
+    }
+    rowsWithRunning.forEach((r) => {
+      const base = [r.date, r.account, r.party || '', r.narration || '', r.refId || '', r.debit || 0, r.credit || 0];
+      if (isStatement) base.push(Number(r._runningBal || 0).toFixed(2));
+      lines.push(base.map(csvCell).join(','));
+    });
+    if (isStatement && partyTotals) {
+      lines.push(
+        [dateTo || 'Closing', '', activeGroupLabel || party, 'Closing Balance', '', partyTotals.dr, partyTotals.cr, partyTotals.bal.toFixed(2)]
+          .map(csvCell)
+          .join(',')
+      );
+    }
     const blob = new Blob([[headers.join(',')].concat(lines).join('\n')], {
       type: 'text/csv;charset=utf-8',
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = fileStem(party) + '.csv';
+    a.download = fileStem(party, activeGroupLabel) + '.csv';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
@@ -651,13 +836,13 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv}>Export CSV</button>
           <button type="button" className="btn btn-primary btn-sm" onClick={downloadPdf}>
-            {party ? 'Download Statement PDF' : 'Download Ledger PDF'}
+            {party ? 'Download Statement PDF' : activeGroup ? 'Download Group Statement PDF' : 'Download Ledger PDF'}
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={emailStatement}
-            title="Email party statement PDF (set party filter; SMTP required for attachment)"
+            title="Email party or group statement PDF (SMTP required for attachment)"
           >
             Email Statement
           </button>
@@ -700,16 +885,17 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
           <div>
             <div style={{ fontSize: 13, fontWeight: 750 }}>Filters</div>
             <div style={{ fontSize: 11, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
-              Narrow entries by account, party, or posting date.
+              Narrow entries by account, parent/vendor group, party, or posting date.
             </div>
           </div>
-          {(account || party || mode !== 'all' || dateFrom || dateTo) && (
+          {(account || party || partyGroupKey || mode !== 'all' || dateFrom || dateTo) && (
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={() => {
                 setAccount('');
                 setParty('');
+                setPartyGroupKey('');
                 setMode('all');
                 setDateFrom('');
                 setDateTo('');
@@ -719,7 +905,7 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
             </button>
           )}
         </div>
-        <div className="gl-filter-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(150px, 1.05fr) minmax(150px, 1.05fr) minmax(125px, .9fr) minmax(145px, 1fr) minmax(145px, 1fr)', gap: 7, alignItems: 'end' }}>
+        <div className="gl-filter-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 7, alignItems: 'end' }}>
           <input
             className="form-input"
             style={controlStyle}
@@ -728,11 +914,47 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
             value={account}
             onChange={(e) => setAccount(e.target.value)}
           />
+          <select
+            className="form-input"
+            style={controlStyle}
+            aria-label="Filter parent or vendor group"
+            value={partyGroupKey}
+            onChange={(e) => {
+              const nextKey = e.target.value;
+              setPartyGroupKey(nextKey);
+              if (nextKey && party) {
+                const nextGroup = groupIndex.byKey.get(nextKey);
+                if (nextGroup && !nextGroup.memberNamesLower.has(party.trim().toLowerCase())) {
+                  setParty('');
+                }
+              }
+            }}
+          >
+            <option value="">All Groups</option>
+            {groupIndex.clientGroups.length > 0 && (
+              <optgroup label="Client Parent Groups">
+                {groupIndex.clientGroups.map((g) => (
+                  <option key={g.key} value={g.key}>
+                    {g.label} ({g.memberCount})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {groupIndex.vendorGroups.length > 0 && (
+              <optgroup label="Vendor Groups">
+                {groupIndex.vendorGroups.map((g) => (
+                  <option key={g.key} value={g.key}>
+                    {g.label} ({g.memberCount})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
           <input
             className="form-input"
             style={controlStyle}
             aria-label="Filter party or client ledger"
-            placeholder="Party / client…"
+            placeholder={activeGroup ? `Member in ${activeGroup.label}…` : 'Party / client…'}
             value={party}
             list="gl-ledger-party-options"
             autoComplete="off"
@@ -769,10 +991,25 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
               fontSize: 12,
             }}
           >
-            <span style={{ color: 'var(--text-secondary, #64748b)' }}>Party statement · <strong style={{ color: 'var(--text-primary, inherit)' }}>{party}</strong></span>
+            <span style={{ color: 'var(--text-secondary, #64748b)' }}>
+              {isGroupOnly ? 'Group statement' : 'Party statement'} ·{' '}
+              <strong style={{ color: 'var(--text-primary, inherit)' }}>{statementLabel}</strong>
+              {isGroupOnly && activeGroup && (
+                <span> ({activeGroup.kind === 'vendor' ? 'Vendor' : 'Client'} · {activeGroup.memberCount} {activeGroup.memberCount === 1 ? 'party' : 'parties'})</span>
+              )}
+            </span>
+            {(dateFrom || partyTotals.opening !== 0) && (
+              <span>
+                Opening <strong>{formatCurrency(Math.abs(partyTotals.opening))}</strong>{' '}
+                ({partyTotals.opening > 0 ? 'Dr' : partyTotals.opening < 0 ? 'Cr' : 'Nil'})
+              </span>
+            )}
             <span>Dr <strong>{formatCurrency(partyTotals.dr)}</strong></span>
             <span>Cr <strong>{formatCurrency(partyTotals.cr)}</strong></span>
-            <span>Closing <strong>{formatCurrency(Math.abs(partyTotals.bal))}</strong> ({partyTotals.bal > 0 ? 'Due' : partyTotals.bal < 0 ? 'Credit' : 'Paid'})</span>
+            <span>
+              Closing <strong>{formatCurrency(Math.abs(partyTotals.bal))}</strong>{' '}
+              ({partyTotals.bal > 0 ? 'Dr' : partyTotals.bal < 0 ? 'Cr' : 'Nil'})
+            </span>
           </div>
         )}
       </section>
@@ -807,19 +1044,41 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
               <th style={{ padding: '8px 10px' }}>Reference</th>
               <th style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px' }}>Debit (₹)</th>
               <th style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px' }}>Credit (₹)</th>
+              {isStatement && (
+                <th style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px' }}>Balance (₹)</th>
+              )}
               <th style={{ width: 64, padding: '8px 10px' }}>Voucher</th>
             </tr>
           </thead>
           <tbody>
+            {isStatement && (dateFrom || openingBalance !== 0) && (
+              <tr style={{ background: 'var(--bg-muted, #f8fafc)', fontWeight: 700 }}>
+                <td style={{ whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>{dateFrom || 'Opening'}</td>
+                <td style={{ padding: '7px 10px' }}>—</td>
+                <td style={{ padding: '7px 10px' }}>{activeGroupLabel || party || '—'}</td>
+                <td style={{ padding: '7px 10px' }}>Opening Balance (b/f)</td>
+                <td style={{ padding: '7px 10px' }}>—</td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>
+                  {openingBalance > 0 ? formatCurrency(openingBalance) : '—'}
+                </td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>
+                  {openingBalance < 0 ? formatCurrency(Math.abs(openingBalance)) : '—'}
+                </td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatCurrency(Math.abs(openingBalance))}{openingBalance > 0 ? ' Dr' : openingBalance < 0 ? ' Cr' : ''}
+                </td>
+                <td style={{ padding: '4px 8px' }}>—</td>
+              </tr>
+            )}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-secondary, #94a3b8)', padding: '42px 20px' }}>
+                <td colSpan={isStatement ? 9 : 8} style={{ textAlign: 'center', color: 'var(--text-secondary, #94a3b8)', padding: '42px 20px' }}>
                   <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 5 }}>No journal lines found</div>
-                  <div style={{ fontSize: 12 }}>Try adjusting the account, party, or date filters.</div>
+                  <div style={{ fontSize: 12 }}>Try adjusting the account, group, party, or date filters.</div>
                 </td>
               </tr>
             )}
-            {filtered.map((r, i) => (
+            {rowsWithRunning.map((r, i) => (
               <tr key={i}>
                 <td style={{ whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>{r.date || '—'}</td>
                 <td style={{ padding: '7px 10px', minWidth: 150 }}>{r.account || '—'}</td>
@@ -833,6 +1092,11 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
                 <td style={{ whiteSpace: 'nowrap', padding: '7px 10px' }}>{r.refId || '—'}</td>
                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>{r.debit ? formatCurrency(r.debit) : '—'}</td>
                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums' }}>{r.credit ? formatCurrency(r.credit) : '—'}</td>
+                {isStatement && (
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '7px 10px', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
+                    {formatCurrency(Math.abs(r._runningBal || 0))}{r._runningBal > 0 ? ' Dr' : r._runningBal < 0 ? ' Cr' : ''}
+                  </td>
+                )}
                 <td style={{ padding: '4px 8px', whiteSpace: 'nowrap' }}>
                   <button type="button" className="btn btn-sm btn-secondary" style={{ fontSize: 11, padding: '2px 7px' }}
                     title="Download printable Voucher PDF"
@@ -840,12 +1104,30 @@ export default function GeneralLedgerView({ embedded = false } = {}) {
                 </td>
               </tr>
             ))}
+            {isStatement && partyTotals && (
+              <tr style={{ background: 'var(--bg-muted, #f1f5f9)', fontWeight: 800 }}>
+                <td style={{ whiteSpace: 'nowrap', padding: '8px 10px' }}>{dateTo || 'Closing'}</td>
+                <td style={{ padding: '8px 10px' }}>—</td>
+                <td style={{ padding: '8px 10px' }}>{activeGroupLabel || party || '—'}</td>
+                <td style={{ padding: '8px 10px' }}>Closing Balance</td>
+                <td style={{ padding: '8px 10px' }}>—</td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px', fontVariantNumeric: 'tabular-nums' }}>{formatCurrency(partyTotals.dr)}</td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px', fontVariantNumeric: 'tabular-nums' }}>{formatCurrency(partyTotals.cr)}</td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap', padding: '8px 10px', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatCurrency(Math.abs(partyTotals.bal))}{partyTotals.bal > 0 ? ' Dr' : partyTotals.bal < 0 ? ' Cr' : ''}
+                </td>
+                <td style={{ padding: '4px 8px' }}>—</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
       <div style={{ flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--text-secondary, #94a3b8)', padding: '0 2px' }}>
-        <span>{filtered.length.toLocaleString('en-IN')} ledger line{filtered.length === 1 ? '' : 's'}{party ? ` · Party: ${party}` : ''}</span>
-        <span>PDF filename: {fileStem(party)}.pdf</span>
+        <span>
+          {filtered.length.toLocaleString('en-IN')} ledger line{filtered.length === 1 ? '' : 's'}
+          {isGroupOnly ? ` · Group: ${activeGroupLabel} (${activeGroup.memberCount} parties)` : party ? ` · Party: ${statementLabel}` : ''}
+        </span>
+        <span>PDF filename: {fileStem(party, activeGroupLabel)}.pdf</span>
       </div>
     </div>
   );

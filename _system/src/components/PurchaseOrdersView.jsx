@@ -275,14 +275,14 @@ function printPO(po, profile, fingerprint, clientsList) {
   const rowspan = 3 + numTaxLines; 
 
   const tsDate = new Date().toLocaleString('en-IN');
-  const signBlock = `<div style="display:inline-block; border:1.5pt solid #16a34a; border-radius:4px; padding:6px 10px; font-size:8.5pt; text-align:left; line-height:1.3; background-color:#f0fdf4; color:#16a34a; min-width:180px;">
-    <div style="font-weight:bold; font-size:9.5pt; margin-bottom:3px; border-bottom:1pt solid #bbf7d0; padding-bottom:2px;">
-      <span style="font-size:1.1em;">✔</span> Signature Valid
+  const signBlock = `<div style="display:inline-block; border:1pt solid #111827; border-radius:2px; padding:6px 10px; font-size:8pt; text-align:left; line-height:1.35; background-color:#ffffff; color:#111827; min-width:190px;">
+    <div style="font-weight:bold; font-size:8.2pt; margin-bottom:3px; border-bottom:0.75pt solid #cbd5e1; padding-bottom:2px; letter-spacing:0.03em;">
+      ✓ ELECTRONICALLY AUTHORISED
     </div>
-    <div style="color:#000;">
-      <strong>Digitally signed by:</strong><br>${company}<br>
-      <strong>Date:</strong> ${tsDate}<br>
-      <strong>Location:</strong> ${esc(profile?.state || 'Andhra Pradesh')}, India
+    <div style="color:#111827;">
+      <strong>Authorised by:</strong><br>${company}<br>
+      <strong>Issued:</strong> ${tsDate}<br>
+      <strong>Location:</strong> ${esc(profile?.state || 'India')}
     </div>
   </div>`;
 

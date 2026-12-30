@@ -5156,26 +5156,91 @@ const printInvoiceViaIframe = async () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
 {invoiceOptions.showGSTIN && (() => {
                 const cc = getCountryConfig(client.country || profile?.country);
+                const cleanG = String(client.gstin || '').replace(/[^0-9A-Z]/g, '').toUpperCase();
+                const isIndiaClient = !client.country || String(client.country).toUpperCase() === 'IN' || /india/i.test(String(client.country));
+                const gstinRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+                const ENTITY_BY_PAN4 = {
+                  C: 'Company', P: 'Individual / Prop.', F: 'Firm / LLP', H: 'HUF',
+                  A: 'AOP', B: 'BOI', T: 'Trust', G: 'Govt.', L: 'Local Auth.', J: 'AJP',
+                };
+                const STATE_BY_GST = {
+                  '01':'Jammu and Kashmir','02':'Himachal Pradesh','03':'Punjab','04':'Chandigarh',
+                  '05':'Uttarakhand','06':'Haryana','07':'Delhi','08':'Rajasthan','09':'Uttar Pradesh',
+                  '10':'Bihar','11':'Sikkim','12':'Arunachal Pradesh','13':'Nagaland','14':'Manipur',
+                  '15':'Mizoram','16':'Tripura','17':'Meghalaya','18':'Assam','19':'West Bengal',
+                  '20':'Jharkhand','21':'Odisha','22':'Chhattisgarh','23':'Madhya Pradesh','24':'Gujarat',
+                  '25':'Dadra and Nagar Haveli and Daman and Diu','26':'Dadra and Nagar Haveli and Daman and Diu',
+                  '27':'Maharashtra','29':'Karnataka','30':'Goa','31':'Lakshadweep','32':'Kerala',
+                  '33':'Tamil Nadu','34':'Puducherry','35':'Andaman and Nicobar Islands',
+                  '36':'Telangana','37':'Andhra Pradesh','38':'Ladakh','97':'Other Territory',
+                };
+                const gstinValid = isIndiaClient && cleanG.length === 15 && gstinRegex.test(cleanG);
+                const gstinPan = gstinValid ? cleanG.slice(2, 12) : '';
+                const gstinStateName = cleanG.length >= 2 ? (STATE_BY_GST[cleanG.slice(0, 2)] || '') : '';
+                const gstinEntity = gstinPan ? (ENTITY_BY_PAN4[gstinPan[3]] || '') : '';
+                const normGstinOf = (rec) => String(
+                  rec?.gstin || rec?.GSTIN || rec?.taxId || rec?.clientGstin || rec?.data?.gstin || rec?.data?.client?.gstin || ''
+                ).replace(/[^0-9A-Z]/g, '').toUpperCase();
+                const matchedByGstin = cleanG.length === 15
+                  ? (savedClients || []).find(c => normGstinOf(c) === cleanG)
+                  : null;
                 return (
                   <div className="form-group">
                     <label className="form-label">{cc.taxIdLabel}</label>
                     <input type="text" className="form-input" value={client.gstin}
                       onChange={(e) => {
                         const g = e.target.value.toUpperCase();
-                        const code = g.replace(/[^0-9A-Z]/g, '').slice(0, 2);
-                        const STATE_BY_GST = {
-                          '01':'Jammu and Kashmir','02':'Himachal Pradesh','03':'Punjab','04':'Chandigarh',
-                          '05':'Uttarakhand','06':'Haryana','07':'Delhi','08':'Rajasthan','09':'Uttar Pradesh',
-                          '10':'Bihar','11':'Sikkim','12':'Arunachal Pradesh','13':'Nagaland','14':'Manipur',
-                          '15':'Mizoram','16':'Tripura','17':'Meghalaya','18':'Assam','19':'West Bengal',
-                          '20':'Jharkhand','21':'Odisha','22':'Chhattisgarh','23':'Madhya Pradesh','24':'Gujarat',
-                          '27':'Maharashtra','29':'Karnataka','30':'Goa','32':'Kerala','33':'Tamil Nadu',
-                          '34':'Puducherry','36':'Telangana','37':'Andhra Pradesh','38':'Ladakh'
-                        };
+                        const norm = g.replace(/[^0-9A-Z]/g, '');
+                        const code = norm.slice(0, 2);
                         const st = STATE_BY_GST[code];
+                        // Full auto-fill when an entered 15-char GSTIN matches any saved client record
+                        if (norm.length === 15) {
+                          const hit = (savedClients || []).find(c => normGstinOf(c) === norm);
+                          if (hit) {
+                            const hitState = hit.state || st || client.state || '';
+                            setSelectedClientId(hit.id);
+                            setClient({
+                              ...client,
+                              gstin: g,
+                              name: hit.name || hit.businessName || client.name,
+                              address: hit.address || client.address,
+                              city: hit.city || client.city,
+                              pin: hit.pin || hit.pincode || client.pin,
+                              state: hitState,
+                              country: hit.country || client.country || 'IN',
+                              phone: hit.phone || client.phone,
+                              email: hit.email || client.email,
+                              isSEZ: !!hit.isSEZ,
+                            });
+                            if (hitState) setDetails(prev => ({ ...prev, placeOfSupply: hitState }));
+                            toast(`Auto-filled saved client: ${hit.name || hit.businessName}`, 'success', 2600);
+                            return;
+                          }
+                        }
                         setClient({ ...client, gstin: g, ...(st ? { state: st } : {}) });
                         if (st) setDetails(prev => ({ ...prev, placeOfSupply: st }));
-                      }} placeholder="Optional — state auto from GSTIN" maxLength={20} />
+                      }} placeholder="15-char GSTIN — auto-fills saved client & state" maxLength={20} />
+                    {isIndiaClient && cleanG.length >= 2 && (
+                      <div style={{
+                        marginTop: 4, fontSize: '0.68rem', lineHeight: 1.35,
+                        color: gstinValid ? '#047857' : cleanG.length === 15 ? '#dc2626' : '#64748b',
+                      }}>
+                        {gstinValid ? (
+                          <>
+                            ✓ {gstinStateName || `Code ${cleanG.slice(0, 2)}`} ({cleanG.slice(0, 2)}) · PAN: <strong>{gstinPan}</strong>
+                            {gstinEntity ? ` · ${gstinEntity}` : ''}
+                            {matchedByGstin ? ' · Matched saved client' : ' · New client (state set)'}
+                          </>
+                        ) : cleanG.length === 15 ? (
+                          <>Invalid GSTIN format — check characters (e.g. 37AKPPC9708A1Z7)</>
+                        ) : (
+                          <>
+                            {gstinStateName ? `${gstinStateName} (${cleanG.slice(0, 2)}) · ` : ''}
+                            {cleanG.length}/15 characters
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -5287,6 +5352,31 @@ const printInvoiceViaIframe = async () => {
                       : 'Defaults to Invoice Date + 30 days; override anytime'}
                     onChange={(e) => setDetails({ ...details, dueDate: e.target.value })} />
                 </div>
+              )}
+              {/quotation|estimate|proforma/i.test(invoiceType) && (
+                <>
+                  <div className="form-group">
+                    <label className="form-label">Payment Terms</label>
+                    <input type="text" className="form-input"
+                      placeholder="e.g. 50% advance, Net 15"
+                      value={details.paymentTerms || ''}
+                      onChange={(e) => setDetails({ ...details, paymentTerms: e.target.value })} />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Reference / Enquiry</label>
+                    <input type="text" className="form-input"
+                      placeholder="e.g. Email dt. 20 Dec / RFQ-102"
+                      value={details.referenceNo || ''}
+                      onChange={(e) => setDetails({ ...details, referenceNo: e.target.value })} />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Contact Person</label>
+                    <input type="text" className="form-input"
+                      placeholder="e.g. Mr. Ramesh"
+                      value={details.contactPerson || ''}
+                      onChange={(e) => setDetails({ ...details, contactPerson: e.target.value })} />
+                  </div>
+                </>
               )}
               <div className="form-group">
                 <label className="form-label">Bill period start</label>
@@ -5528,7 +5618,8 @@ const printInvoiceViaIframe = async () => {
               </div>
             </div>
             
-            <div className="line-items-header sd-line-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,2.8fr) minmax(88px,0.95fr) minmax(72px,0.85fr) minmax(52px,0.55fr) minmax(56px,0.6fr) minmax(72px,0.8fr) minmax(72px,0.8fr) minmax(64px,0.7fr) 68px', gap: 6, fontSize: '0.72rem', fontWeight: 700, color: '#2563eb', padding: '0.35rem 0', borderBottom: '2px solid #e2e8f0', width: '100%', alignItems: 'end' }}>
+            <div className="sd-line-items-scroll" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 4 }}>
+            <div className="line-items-header sd-line-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(140px,2.8fr) minmax(88px,0.95fr) minmax(72px,0.85fr) minmax(52px,0.55fr) minmax(56px,0.6fr) minmax(72px,0.8fr) minmax(72px,0.8fr) minmax(64px,0.7fr) 68px', gap: 6, fontSize: '0.72rem', fontWeight: 700, color: '#2563eb', padding: '0.35rem 0', borderBottom: '2px solid #e2e8f0', width: '100%', minWidth: 720, alignItems: 'end' }}>
               <span>Description</span>
               <span>CostHead</span>
               <span>SAC</span>
@@ -5569,6 +5660,7 @@ const printInvoiceViaIframe = async () => {
                 onReorderItem={reorderItems}
               />
             ))}
+            </div>
             {/* line tools moved to Line Items header */}
 
 

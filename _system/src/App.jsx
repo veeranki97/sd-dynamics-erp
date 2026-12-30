@@ -2,6 +2,7 @@ import { loadMasterDataFromServer } from './utils/masterData';
 import { hydratePrintSettingsFromServer } from './utils/printSettings';
 import { hydrateChartPrefsFromServer } from './utils/chartPrefs';
 import TopProgressBar from './components/TopProgressBar';
+import { VistaLogoRing } from './components/RestartingSplash';
 const HrmView = lazy(() => import('./components/HrmView'));
 const DataExportView = lazy(() => import('./components/DataExportView'));
 const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
@@ -108,6 +109,33 @@ function PinLockGate({ onUnlock, autoLockMinutes, autoLockEnabled }) {
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [resetFolder, setResetFolder] = useState('');
+  const [resetMsg, setResetMsg] = useState('');
+
+  useEffect(() => {
+    if (!showHelp || resetFolder) return;
+    fetch('/api/app-lock/status', { credentials: 'same-origin' })
+      .then(r => r.json())
+      .then(j => { if (j?.resetFolder) setResetFolder(j.resetFolder); })
+      .catch(() => {});
+  }, [showHelp, resetFolder]);
+
+  const checkResetFile = async () => {
+    setResetMsg('');
+    setErr('');
+    try {
+      const r = await fetch('/api/app-lock/status', { credentials: 'same-origin', cache: 'no-store' });
+      const j = await r.json().catch(() => ({}));
+      if (j?.resetApplied || !j?.enabled) {
+        onUnlock();
+        return;
+      }
+      setResetMsg('RESET-PIN file not found yet. Create RESET-PIN or RESET-PIN.txt in the folder above, then click again.');
+    } catch {
+      setResetMsg('Could not reach the app server.');
+    }
+  };
 
   const submit = async (value) => {
     const p = (value != null ? value : pin).replace(/\D/g, '');
@@ -228,6 +256,96 @@ function PinLockGate({ onUnlock, autoLockMinutes, autoLockEnabled }) {
         >
           {busy ? 'Verifying...' : 'Verify PIN'}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setShowHelp(v => !v)}
+          style={{
+            marginTop: 12,
+            background: 'none',
+            border: 'none',
+            color: '#2563eb',
+            fontSize: 12.5,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          {showHelp ? 'Hide PIN reset & user help' : 'Forgot PIN / User accounts?'}
+        </button>
+
+        {showHelp && (
+          <div style={{
+            marginTop: 10,
+            padding: '0.85rem 0.95rem',
+            borderRadius: 12,
+            background: '#f8fafc',
+            border: '1px solid #cbd5e1',
+            textAlign: 'left',
+            fontSize: 12,
+            color: '#334155',
+            lineHeight: 1.5,
+          }}>
+            <div style={{ fontSize: 11.5, color: '#64748b', marginBottom: 6 }}>
+              Remove the PIN on this computer in four steps. Your invoices and books are not touched.
+            </div>
+            <ol style={{ margin: '0 0 8px 18px', padding: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <li>
+                Open this folder:
+                <div style={{
+                  marginTop: 4, padding: '6px 8px', borderRadius: 7,
+                  background: '#e2e8f0', fontFamily: 'monospace', fontSize: 11,
+                  wordBreak: 'break-all', color: '#0f172a',
+                }}>
+                  {resetFolder || 'Your SD Dynamics app folder (next to SD-Dynamics.exe)'}
+                </div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 5, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => fetch('/api/app-lock/open-reset-folder', { method: 'POST' }).catch(() => {})}
+                    style={{ padding: '4px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', fontSize: 11.5, fontWeight: 600, cursor: 'pointer', color: '#0f172a' }}
+                  >
+                    Open the folder
+                  </button>
+                  {resetFolder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(resetFolder).catch(() => {});
+                        setResetMsg('Folder path copied.');
+                      }}
+                      style={{ padding: '4px 10px', borderRadius: 7, border: '1px solid #cbd5e1', background: '#fff', fontSize: 11.5, fontWeight: 600, cursor: 'pointer', color: '#0f172a' }}
+                    >
+                      Copy the path
+                    </button>
+                  )}
+                </div>
+              </li>
+              <li>In that folder, right-click an empty space → <strong>New → Text Document</strong>.</li>
+              <li>Name it <strong>RESET-PIN</strong> (or <strong>RESET-PIN.txt</strong> — both work).</li>
+              <li>
+                Come back here and click:
+                <div style={{ marginTop: 5 }}>
+                  <button
+                    type="button"
+                    onClick={checkResetFile}
+                    style={{
+                      width: '100%', padding: '7px 12px', borderRadius: 8, border: 'none',
+                      background: '#2563eb', color: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                    }}
+                  >
+                    I made the file: open the app
+                  </button>
+                </div>
+              </li>
+            </ol>
+            {resetMsg && (
+              <div style={{ marginTop: 6, fontSize: 11.5, color: '#b45309', fontWeight: 600 }}>{resetMsg}</div>
+            )}
+            <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #e2e8f0', fontSize: 11, color: '#64748b' }}>
+              <strong>Multiple users:</strong> SD Dynamics uses a single local owner PIN lock (offline on this PC). Set a new PIN in <strong>Settings → Security &amp; updates</strong> after unlocking.
+            </div>
+          </div>
+        )}
         <p style={{ margin: '0.85rem 0 0', fontSize: 12, color: '#64748b', lineHeight: 1.4 }}>
           Screen lock only — data files on disk are not encrypted.
           {autoLockEnabled ? ` Auto-locks after ${autoLockMinutes || 15} min idle.` : ''}
@@ -264,9 +382,17 @@ function App() {
   const [serverDown, setServerDown] = useState(false);
   const [serverStatus, setServerStatus] = useState('checking'); 
   const [lockBootDone, setLockBootDone] = useState(false);
+  const [bootMinDone, setBootMinDone] = useState(false);
+  const [bootStage, setBootStage] = useState('Connecting to local server…');
+  useEffect(() => {
+    const t1 = setTimeout(() => setBootStage('Loading company books & settings…'), 380);
+    const t2 = setTimeout(() => setBootMinDone(true), 950);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, []);
   
   // 4. Refs
   const profileLoaded = useRef(false);
+  const healthFailCount = useRef(0);
   const lastActivityRef = useRef(Date.now());
   const deferredPrompt = useRef(null);
   const retryTimer = useRef(null);
@@ -277,7 +403,7 @@ function App() {
     try {
       const params = new URLSearchParams(window.location.search);
       const v = params.get('view');
-      const valid = ['dashboard', 'new', 'clients', 'inventory', 'expenses', 'purchases', 'recurring', 'receipts', 'reports', 'filing', 'incometax', 'guide', 'settings'];
+      const valid = ['dashboard', 'invoices', 'new', 'clients', 'vendors', 'inventory', 'expenses', 'purchases', 'recurring', 'receipts', 'reports', 'filing', 'incometax', 'guide', 'settings', 'controlpanel', 'finbooks', 'hrm', 'workorders'];
       if (v && valid.includes(v)) {
         window.history.replaceState({}, '', window.location.pathname);
         return v;
@@ -611,22 +737,22 @@ function App() {
     { id: 'dashboard', icon: Home, label: 'Dashboard', module: 'dashboard', group: 'Overview' },
     { id: 'invoices', icon: FileText, label: 'Invoices', module: 'invoicing', group: 'Sales & Receivables' },
     { id: 'recurring', icon: RefreshCw, label: 'Recurring Invoices', module: 'recurring', group: 'Sales & Receivables' },
-    { id: 'payment-reminders', icon: Clock, label: 'Payment Reminders', module: 'dashboard', group: 'Sales & Receivables' },
+    { id: 'payment-reminders', icon: Clock, label: 'Payment Reminders', module: 'paymentReminders', group: 'Sales & Receivables' },
     { id: 'clients', icon: Users, label: 'Clients', module: 'clients', group: 'Sales & Receivables' },
-    { id: 'vendors', icon: Truck, label: 'Vendors', module: 'clients', group: 'Purchases & Expenses' },
+    { id: 'vendors', icon: Truck, label: 'Vendors', module: 'vendors', group: 'Purchases & Expenses' },
     { id: 'purchaseorders', icon: ShoppingBag, label: 'Purchase Orders', module: 'purchaseorders', group: 'Purchases & Expenses' },
     { id: 'purchases', icon: ShoppingCart, label: 'Purchase Bills', module: 'purchases', group: 'Purchases & Expenses' },
     { id: 'expenses', icon: Wallet, label: 'Expenses', module: 'expenses', group: 'Purchases & Expenses' },
     { id: 'workorders', icon: ClipboardList, label: 'Work Orders', module: 'workorders', group: 'Operations' },
     { id: 'documents', icon: ScrollText, label: 'Letters & BDV', module: 'lettersBdv', group: 'Operations' },
-    { id: 'costcenters', icon: Database, label: 'Master data', module: 'settings', group: 'Operations' },
+    { id: 'costcenters', icon: Database, label: 'Master data', module: 'masterData', group: 'Operations' },
     // Services catalog lives inside Master data → Services tab (single source of truth; 'inventory' route kept as alias)
     { id: 'receipts', icon: Receipt, label: 'Receipts', module: 'receipts', group: 'Cash & Banking' },
-    { id: 'payrecon', icon: Scale, label: 'Payment Reconciliation', module: 'reports', group: 'Cash & Banking' },
+    { id: 'payrecon', icon: Scale, label: 'Payment Reconciliation', module: 'payrecon', group: 'Cash & Banking' },
     // Bank Feed moved under Cash Book; Cash Book, General Ledger & Vouchers consolidated under Financial Books tabs (routes remain active).
-    { id: 'finbooks', icon: Landmark, label: 'Financial Books', module: 'reports', group: 'Accounting' },
-    { id: 'coa', icon: Layers, label: 'Chart of Accounts', module: 'reports', group: 'Accounting' },
-    { id: 'budgets', icon: Target, label: 'Budgets', module: 'reports', group: 'Accounting' },
+    { id: 'finbooks', icon: Landmark, label: 'Financial Books', module: 'finbooks', group: 'Accounting' },
+    { id: 'coa', icon: Layers, label: 'Chart of Accounts', module: 'coa', group: 'Accounting' },
+    { id: 'budgets', icon: Target, label: 'Budgets', module: 'budgets', group: 'Accounting' },
     // Service Revenue, Analytics, Audit Report & Data Export consolidated inside Reports tabs (routes remain active).
     { id: 'reports', icon: BarChart3, label: 'Reports', module: 'reports', group: 'Reports' },
     { id: 'filing', icon: ShieldCheck, label: 'GST Returns', module: 'gstReturns', group: 'Tax & Compliance' },
@@ -635,7 +761,7 @@ function App() {
     { id: 'tasks', icon: CheckSquare, label: 'Tasks', module: 'tasks', group: 'Administration' },
     // Workflow rules: keep route, open from Settings → Modules (reduces Administration clutter)
     // { id: 'workflows', icon: CheckSquare, label: 'Workflow rules', module: 'dashboard', group: 'Administration' },
-    { id: 'activity-log', icon: History, label: 'Activity & Audit', module: 'dashboard', group: 'Administration' },
+    { id: 'activity-log', icon: History, label: 'Activity & Audit', module: 'activityLog', group: 'Administration' },
     { id: 'system-health', icon: HeartPulse, label: 'System Health', module: 'systemHealth', group: 'Administration' },
     { id: 'guide', icon: HelpCircle, label: 'User Guide', module: 'dashboard', group: 'Administration' },
     { id: 'notifications', icon: Bell, label: 'Notifications', module: 'dashboard', group: 'Administration', onClick: () => setShowNotifs(true) },
@@ -665,15 +791,21 @@ function App() {
     let cancelled = false;
     const bootLock = async () => {
       let apiUp = false;
-      try {
-        const h = await fetch('/api/health', { credentials: 'same-origin' });
-        apiUp = !!h && h.ok;
-      } catch { apiUp = false; }
-      if (!apiUp) {
+      // Retry up to 4 times so brief startup/restart/SQLite warm-up never flashes "Server not running"
+      for (let attempt = 0; attempt < 4 && !cancelled && !apiUp; attempt++) {
         try {
-          const r = await fetch('/api/app-lock/status', { credentials: 'same-origin' });
-          apiUp = !!r && r.ok;
+          const h = await fetch('/api/health', { credentials: 'same-origin', cache: 'no-store' });
+          apiUp = !!h && h.ok;
         } catch { apiUp = false; }
+        if (!apiUp) {
+          try {
+            const r = await fetch('/api/app-lock/status', { credentials: 'same-origin', cache: 'no-store' });
+            apiUp = !!r && r.ok;
+          } catch { apiUp = false; }
+        }
+        if (!apiUp && attempt < 3) {
+          await new Promise(res => setTimeout(res, 800));
+        }
       }
       if (cancelled) return;
       if (!apiUp) {
@@ -705,7 +837,12 @@ function App() {
             sessionOk = sessionStorage.getItem(PIN_SESSION_KEY) === '1';
             hasToken = !!(sessionStorage.getItem('sd_session_token') || '');
           } catch {}
-          if (!sessionOk || !hasToken) {
+          // Keep unlocked if server validates the durable HttpOnly sd_session cookie
+          // (survives same-window restarts & in-app updates without re-asking PIN).
+          if (j.authenticated === true) {
+            try { sessionStorage.setItem(PIN_SESSION_KEY, '1'); } catch {}
+            setAppUnlocked(true);
+          } else if (!sessionOk || !hasToken) {
             try {
               sessionStorage.removeItem(PIN_SESSION_KEY);
               sessionStorage.removeItem('sd_session_token');
@@ -883,11 +1020,13 @@ function App() {
         // Do NOT use /api/profile here — locked sessions return 401 and
         // used to show the false "Quick Start" (server down) screen.
         const health = await fetch('/api/health', {
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(8000),
           credentials: 'same-origin',
+          cache: 'no-store',
         });
         if (health.ok) {
           if (cancelled) return;
+          healthFailCount.current = 0;
           setServerDown(false);
           setServerStatus('online');
           // Profile only after unlock / when session allows
@@ -896,7 +1035,7 @@ function App() {
               let _tok = '';
               try { _tok = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
               const res = await fetch('/api/profile', {
-                signal: AbortSignal.timeout(3000),
+                signal: AbortSignal.timeout(8000),
                 credentials: 'same-origin',
                 headers: _tok ? { Authorization: 'Bearer ' + _tok, 'X-SD-Session': _tok } : {},
               });
@@ -915,7 +1054,9 @@ function App() {
         }
         throw new Error('health not ok');
       } catch {
-        if (!cancelled) {
+        // Require 3 consecutive failed checks so heavy module switches never flash "Server not running"
+        healthFailCount.current += 1;
+        if (!cancelled && healthFailCount.current >= 3) {
           setServerDown(true);
           setServerStatus('offline');
         }
@@ -923,7 +1064,7 @@ function App() {
     };
 
     checkServer();
-    retryTimer.current = setInterval(checkServer, 5000);
+    retryTimer.current = setInterval(checkServer, 10000);
     return () => {
       cancelled = true;
       if (retryTimer.current) clearInterval(retryTimer.current);
@@ -1005,11 +1146,22 @@ function App() {
     };
     window.addEventListener('sd-open-invoice', onOpen);
     window.addEventListener('sd-set-view', onSetView);
+    const onBrandUpdated = (ev) => {
+      const d = ev?.detail || {};
+      setProfile((prev) => ({
+        ...(prev || {}),
+        ...(typeof d.showLogoInMenu === 'boolean' ? { showLogoInMenu: d.showLogoInMenu } : {}),
+        ...(d.logo !== undefined ? { logo: d.logo } : {}),
+        ...(d.businessName !== undefined ? { businessName: d.businessName } : {}),
+      }));
+    };
     window.addEventListener('sd-navigate', onSetView);
+    window.addEventListener('sd-brand-updated', onBrandUpdated);
     return () => {
       window.removeEventListener('sd-open-invoice', onOpen);
       window.removeEventListener('sd-set-view', onSetView);
       window.removeEventListener('sd-navigate', onSetView);
+      window.removeEventListener('sd-brand-updated', onBrandUpdated);
     };
   }, []);
 
@@ -1145,21 +1297,53 @@ function App() {
     } catch { return false; }
   })();
 
-  if (!lockBootDone) {
+  if (!lockBootDone || !bootMinDone) {
     return (
-      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'var(--bg, #f1f5f9)', color: 'var(--text, #0f172a)' }}>
-        <div
-          className="sd-brand-badge sd-brand-badge-lg"
-          aria-hidden="true"
-          style={{
-            width: 54, height: 54, minWidth: 54, borderRadius: 14,
-            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-            background: 'linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%)',
-            color: '#ffffff', fontWeight: 800, fontSize: 20, letterSpacing: '0.02em',
-            boxShadow: '0 4px 16px rgba(37, 99, 235, 0.36)',
-          }}
-        >SD</div>
-        <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-muted, #64748b)' }}>Starting SD Dynamics…</div>
+      <div style={{
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 12,
+        background: 'radial-gradient(circle at 50% 40%, #ffffff 0%, #eff6ff 42%, #dbeafe 100%)',
+        color: '#0f172a',
+        position: 'relative',
+        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      }}>
+        <style>{`
+          @keyframes sdBootBar {
+            0%   { transform: translateX(-100%); }
+            100% { transform: translateX(260%); }
+          }
+        `}</style>
+        <VistaLogoRing size={108} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+          <span style={{ fontSize: 23, fontWeight: 800, letterSpacing: '-0.025em', color: '#0f172a' }}>SD Dynamics</span>
+          <span style={{
+            fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
+            background: 'rgba(37,99,235,0.12)', color: '#1d4ed8', border: '1px solid rgba(37,99,235,0.22)',
+          }}>v2.5.18</span>
+        </div>
+        <div style={{ fontSize: 13.5, fontWeight: 550, color: '#475569' }}>{bootStage}</div>
+        {/* Windows Vista-style glass progress bar */}
+        <div style={{
+          width: 220, height: 6, borderRadius: 999, overflow: 'hidden',
+          background: 'rgba(148,163,184,0.25)',
+          boxShadow: 'inset 0 1px 2px rgba(15,23,42,0.12)',
+          border: '1px solid rgba(255,255,255,0.65)',
+          marginTop: 4,
+        }}>
+          <div style={{
+            width: '40%', height: '100%', borderRadius: 999,
+            background: 'linear-gradient(90deg, #38bdf8 0%, #2563eb 50%, #60a5fa 100%)',
+            boxShadow: '0 0 10px rgba(37,99,235,0.55)',
+            animation: 'sdBootBar 1.25s ease-in-out infinite',
+          }} />
+        </div>
+        <div style={{ position: 'fixed', bottom: 22, left: 0, right: 0, textAlign: 'center', fontSize: 12, color: '#64748b', fontWeight: 500 }}>
+          App developed by Bharat
+        </div>
       </div>
     );
   }
@@ -1216,22 +1400,56 @@ function App() {
         onMouseLeave={() => setSidebarHovered(false)}
       >
         <div className="sidebar-header sidebar-brand">
-          <div
-            className="sd-brand-badge"
-            title="SD Dynamics"
-            aria-label="SD Dynamics"
-            style={{
-              width: 38, height: 38, minWidth: 38, borderRadius: 10,
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              background: 'linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%)',
-              color: '#ffffff', fontWeight: 800, fontSize: 14, letterSpacing: '0.02em', lineHeight: 1,
-              boxShadow: '0 3px 10px rgba(37, 99, 235, 0.34)', flexShrink: 0, userSelect: 'none',
-            }}
-          >SD</div>
-          <div className="sidebar-brand-text">
-            <h1 className="brand-name sidebar-title">{(typeof localStorage !== 'undefined' && localStorage.getItem('sd_brand_title')) || 'SD Dynamics'}</h1>
-            <p className="sidebar-subtitle">{(typeof localStorage !== 'undefined' && localStorage.getItem('sd_brand_subtitle')) || 'Service ERP'}</p>
-          </div>
+          {(() => {
+            const prefMenuLogo = (() => {
+              if (profile && typeof profile.showLogoInMenu === 'boolean') return profile.showLogoInMenu;
+              try { return localStorage.getItem('sd_show_logo_in_menu') === '1'; } catch { return false; }
+            })();
+            const useBizBrand = prefMenuLogo && (profile?.logo || profile?.businessName);
+            const brandTitle = useBizBrand && profile?.businessName
+              ? profile.businessName
+              : ((typeof localStorage !== 'undefined' && localStorage.getItem('sd_brand_title')) || 'SD Dynamics');
+            const brandSubtitle = useBizBrand
+              ? (profile?.gstin || 'Service ERP')
+              : ((typeof localStorage !== 'undefined' && localStorage.getItem('sd_brand_subtitle')) || 'Service ERP');
+            return (
+              <>
+                {useBizBrand && profile?.logo ? (
+                  <div
+                    className="sd-custom-menu-logo"
+                    title={brandTitle}
+                    aria-label={brandTitle}
+                    style={{
+                      width: 38, height: 38, minWidth: 38, borderRadius: 10,
+                      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      background: '#ffffff', border: '1px solid var(--border, #e2e8f0)',
+                      padding: 2, overflow: 'hidden', flexShrink: 0,
+                      boxShadow: '0 2px 6px rgba(15, 23, 42, 0.08)',
+                    }}
+                  >
+                    <img src={profile.logo} alt={brandTitle} style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }} />
+                  </div>
+                ) : (
+                  <div
+                    className="sd-brand-badge"
+                    title={brandTitle}
+                    aria-label={brandTitle}
+                    style={{
+                      width: 38, height: 38, minWidth: 38, borderRadius: 10,
+                      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                      background: 'linear-gradient(145deg, #2563eb 0%, #1d4ed8 100%)',
+                      color: '#ffffff', fontWeight: 800, fontSize: 14, letterSpacing: '0.02em', lineHeight: 1,
+                      boxShadow: '0 3px 10px rgba(37, 99, 235, 0.34)', flexShrink: 0, userSelect: 'none',
+                    }}
+                  >SD</div>
+                )}
+                <div className="sidebar-brand-text" style={{ minWidth: 0 }}>
+                  <h1 className="brand-name sidebar-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{brandTitle}</h1>
+                  <p className="sidebar-subtitle" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{brandSubtitle}</p>
+                </div>
+              </>
+            );
+          })()}
           <button
             type="button"
             className="sidebar-pin-btn"
@@ -1713,6 +1931,61 @@ function App() {
               <span><Command size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />Ctrl+K to toggle</span>
               <button type="button" onClick={() => { setShowPalette(false); setShowShortcutsHelp(true); }} style={{ background: 'none', border: 0, color: 'var(--primary)', cursor: 'pointer', fontSize: '0.7rem' }}>
                 All shortcuts (Ctrl+/)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUpdateModal && updateInfo && (
+        <div className="modal-overlay" onClick={() => setShowUpdateModal(false)}>
+          <div className="modal-content" style={{ maxWidth: '560px', width: '94vw' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: '0.75rem' }}>
+              <div>
+                <h3 className="section-title" style={{ margin: 0 }}>Update Available — v{updateInfo.latest}</h3>
+                <p style={{ margin: '2px 0 0', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  Current version: v{updateInfo.current || '—'} → New version: v{updateInfo.latest}
+                </p>
+              </div>
+              <button className="icon-btn" onClick={() => setShowUpdateModal(false)} title="Close"><X size={18} /></button>
+            </div>
+            <div style={{
+              background: 'var(--bg-secondary, #f8fafc)',
+              border: '1px solid var(--border, #e2e8f0)',
+              borderRadius: 10,
+              padding: '0.75rem 0.9rem',
+              maxHeight: '260px',
+              overflowY: 'auto',
+              marginBottom: '0.9rem',
+            }}>
+              <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)', marginBottom: 6 }}>
+                What&apos;s changed in v{updateInfo.latest}
+              </div>
+              <div style={{ fontSize: '0.8rem', lineHeight: 1.55, whiteSpace: 'pre-wrap', color: 'var(--text)' }}>
+                {updateInfo.releaseNotes && String(updateInfo.releaseNotes).trim()
+                  ? String(updateInfo.releaseNotes).trim()
+                  : 'No release notes were attached to this GitHub release. Click "View Release" to inspect changes.'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={dismissUpdate}>Dismiss</button>
+              {updateInfo.releaseUrl && (
+                <a href={updateInfo.releaseUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none' }}>
+                  View Release
+                </a>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setShowUpdateModal(false);
+                  try {
+                    sessionStorage.setItem('gst_currentView', 'controlpanel');
+                    setCurrentView('controlpanel');
+                  } catch {}
+                }}
+              >
+                Open Updater
               </button>
             </div>
           </div>

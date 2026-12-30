@@ -946,9 +946,15 @@ export async function logActivity({ entityType, entityId, action, diff, user }) 
       diff: diff || {},
       at: new Date().toISOString(),
     };
+    let _tok = '';
+    try { _tok = sessionStorage.getItem('sd_session_token') || ''; } catch (_) {}
     const res = await fetch(`${base}/activity-logs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(_tok ? { Authorization: `Bearer ${_tok}`, 'X-SD-Session': _tok } : {}),
+      },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {

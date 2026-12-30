@@ -11,6 +11,7 @@ import {
   getAllReceipts,
   getAllExpenses,
   getAllPurchases,
+  getAllClients,
   getProfile,
 } from '../store';
 import { formatCurrency } from '../utils';
@@ -157,6 +158,8 @@ export default function AnalyticsView({ embedded = false } = {}) {
   const [receipts, setReceipts] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [purchases, setPurchases] = useState([]);
+  const [clients, setClients] = useState([]);
+  const [groupByParent, setGroupByParent] = useState(true);
   const [profile, setProfile] = useState(null);
 
   const mainCanvasRef = useRef(null);
@@ -171,13 +174,15 @@ export default function AnalyticsView({ embedded = false } = {}) {
       getAllReceipts().catch(() => []),
       getAllExpenses().catch(() => []),
       getAllPurchases().catch(() => []),
+      getAllClients().catch(() => []),
       getProfile().catch(() => null),
-    ]).then(([bList, rList, eList, pList, prof]) => {
+    ]).then(([bList, rList, eList, pList, cList, prof]) => {
       if (cancelled) return;
       setBills(Array.isArray(bList) ? bList : []);
       setReceipts(Array.isArray(rList) ? rList : []);
       setExpenses(Array.isArray(eList) ? eList : []);
       setPurchases(Array.isArray(pList) ? pList : []);
+      setClients(Array.isArray(cList) ? cList : []);
       setProfile(prof || null);
     });
     return () => {
@@ -402,19 +407,30 @@ export default function AnalyticsView({ embedded = false } = {}) {
     };
   }, [monthRows, scopedReceipts, scopedExpenses, scopedPurchaseBills, scopedPurchaseOrders]);
 
+  const parentGroupByClient = useMemo(() => {
+    const m = new Map();
+    for (const c of clients) {
+      if (c?.name && c?.parentGroup && String(c.parentGroup).trim()) {
+        m.set(String(c.name).trim().toLowerCase(), String(c.parentGroup).trim());
+      }
+    }
+    return m;
+  }, [clients]);
+
   const topClients = useMemo(() => {
     const map = {};
     scopedBills.forEach((b) => {
-      const name = String(b.clientName || b.data?.client?.name || 'Client').trim() || 'Client';
-      if (!map[name]) map[name] = { label: name, value: 0, count: 0 };
-      map[name].value += Number(b.totalAmount ?? b.data?.totals?.total ?? 0) || 0;
-      map[name].count += 1;
+      const rawName = String(b.clientName || b.data?.client?.name || 'Client').trim() || 'Client';
+      const label = groupByParent ? (parentGroupByClient.get(rawName.toLowerCase()) || rawName) : rawName;
+      if (!map[label]) map[label] = { label, value: 0, count: 0 };
+      map[label].value += Number(b.totalAmount ?? b.data?.totals?.total ?? 0) || 0;
+      map[label].count += 1;
     });
     return Object.values(map)
       .sort((a, b) => b.value - a.value)
       .slice(0, 8)
       .map((c) => ({ ...c, sub: `${c.count} inv` }));
-  }, [scopedBills]);
+  }, [scopedBills, groupByParent, parentGroupByClient]);
 
   const salesByState = useMemo(() => {
     const homeState = String(profile?.state || '').trim();
@@ -970,7 +986,20 @@ export default function AnalyticsView({ embedded = false } = {}) {
           }}
         >
           <div className="glass-panel" style={{ padding: 16 }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: 14 }}>Top Clients by Billing</h3>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: 14 }}>
+                {groupByParent ? 'Top Client Groups by Billing' : 'Top Clients by Billing'}
+              </h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ fontSize: 11, padding: '3px 9px' }}
+                onClick={() => setGroupByParent(v => !v)}
+                title="Roll up multiple state GSTINs under their Parent Group (falls back to company name)"
+              >
+                {groupByParent ? 'Show Individual' : 'Group by Parent'}
+              </button>
+            </div>
             <HorizontalBarList
               rows={topClients}
               emptyText="No client billing in this period."

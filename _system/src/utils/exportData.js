@@ -207,7 +207,7 @@ export async function downloadTablePdf(title, rows, columns, filename = 'report.
     doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.22);
     doc.line(M, pageH - 12, pageW - M, pageH - 12);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(6.4); doc.setTextColor(100, 116, 139);
-    doc.text(`Computer-generated Report · SD Dynamics v2.5.15 · Generated ${genTs}`, M, pageH - 8.5);
+    doc.text(`Computer-generated Report  ·  Generated ${genTs}`, M, pageH - 8.5);
     doc.setFont('helvetica', 'bold'); doc.setTextColor(15, 23, 42);
     doc.text(`Page ${p} of ${totalPages}`, pageW - M, pageH - 8.5, { align: 'right' });
   }

@@ -1181,9 +1181,11 @@ app.post('/api/bills', (req, res) => {
   }
 
   // Final (docstatus 1): payment-only edits when paid OR period-locked.
+  // Applies ONLY to payable tax documents (never Quotations, Estimates, or Delivery Challans!).
   // Unpaid + open period: allow line/header corrections (common offline ERP need).
-  // Cancel path still works via status change. Force never unlocks paid invoices here.
-  if (beforeBill && isSubmitted(beforeBill)) {
+  const beforeDocType = String(beforeBill?.invoiceType || beforeBill?.data?.invoiceType || '').toLowerCase();
+  const isNonPayableDocBefore = /quotation|quote|estimate|delivery|challan/.test(beforeDocType);
+  if (beforeBill && isSubmitted(beforeBill) && !isNonPayableDocBefore) {
     const coreKeysChanged = ['totalAmount', 'taxableAmount', 'totalTaxAmount', 'invoiceNumber', 'clientName', 'data']
       .some((k) => JSON.stringify(beforeBill[k]) !== JSON.stringify(bill[k]));
     if (coreKeysChanged) {
@@ -2854,11 +2856,18 @@ app.post('/api/meta/resetCounters', (req, res) => {
 // ========================
 // App lock (screen PIN) — hash only in meta; never export raw PIN or hash in backups
 // ========================
+function isLocalLoopback(req) {
+  const ip = String(req.ip || req.socket?.remoteAddress || '').toLowerCase();
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
 function appLockResetPinPaths() {
-  // RESET-PIN next to launcher (parent of _system) or next to server.js
+  // RESET-PIN or RESET-PIN.txt next to launcher (parent of _system) or next to server.js
   return [
     path.join(__dirname, '..', 'RESET-PIN'),
+    path.join(__dirname, '..', 'RESET-PIN.txt'),
     path.join(__dirname, 'RESET-PIN'),
+    path.join(__dirname, 'RESET-PIN.txt'),
   ];
 }
 function hashPin(pin, salt) {
@@ -2966,17 +2975,39 @@ app.get('/api/app-lock/status', (req, res) => {
     const reset = tryConsumeResetPinFile(meta);
     const lock = meta.appLock || {};
     const configured = !!(lock.pinHash && lock.pinSalt);
+    let authenticated = false;
+    try {
+      const tok = readSessionToken(req);
+      authenticated = !!(tok && touchSession(tok));
+    } catch { authenticated = false; }
     res.json({
       enabled: !!(lock.enabled && configured),
       configured,
+      authenticated,
       autoLockEnabled: lock.autoLockEnabled !== false,
       autoLockMinutes: Number(lock.autoLockMinutes) || 15,
       resetApplied: !!reset,
+      resetFolder: isLocalLoopback(req) ? path.resolve(path.join(__dirname, '..')) : undefined,
       // Screen lock only — database is not encrypted
       note: 'PIN is a screen lock only. Data files are not encrypted.',
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/app-lock/open-reset-folder', (req, res) => {
+  if (!isLocalLoopback(req)) {
+    return res.status(403).json({ ok: false, error: 'Only allowed from this PC.' });
+  }
+  try {
+    const targetDir = path.resolve(path.join(__dirname, '..'));
+    if (isWindows) spawn('explorer.exe', [targetDir], { detached: true }).unref();
+    else if (isMac) spawn('open', [targetDir], { detached: true }).unref();
+    else spawn('xdg-open', [targetDir], { detached: true }).unref();
+    res.json({ ok: true, path: targetDir });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
   }
 });
 
@@ -3149,30 +3180,65 @@ function getSessionSecret() {
 
 function issueSessionToken() {
   const exp = Date.now() + SESSION_TTL_MS;
-  const payload = Buffer.from(JSON.stringify({ exp, v: 1 }), 'utf8').toString('base64url');
+  const sid = crypto.randomBytes(12).toString('hex');
+  const payload = Buffer.from(JSON.stringify({ exp, v: 1, sid }), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
   const token = 'sd1.' + payload + '.' + sig;
-  SD_SESSIONS.set(token, { exp });
+  SD_SESSIONS.set(token, { exp, sid });
   return token;
+}
+
+function getRevokedSessionIds() {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    const list = Array.isArray(meta.revokedSessionIds) ? meta.revokedSessionIds : [];
+    const now = Date.now();
+    return new Set(list.filter((e) => e && e.sid && Number(e.exp) > now).map((e) => String(e.sid)));
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function revokeSessionId(sid, exp) {
+  if (!sid) return;
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    const now = Date.now();
+    const list = (Array.isArray(meta.revokedSessionIds) ? meta.revokedSessionIds : [])
+      .filter((e) => e && e.sid && Number(e.exp) > now && e.sid !== sid);
+    list.push({ sid: String(sid), exp: Number(exp) || (now + SESSION_TTL_MS) });
+    meta.revokedSessionIds = list.slice(-200);
+    writeJSON(META_PATH, meta);
+  } catch (e) {
+    console.warn('[session] revoke sid', e.message);
+  }
+}
+
+function parseSd1Payload(token) {
+  if (!token || !String(token).startsWith('sd1.')) return null;
+  try {
+    const parts = String(token).split('.');
+    if (parts.length !== 3) return null;
+    const payload = parts[1];
+    const sig = parts[2];
+    const expect = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+    if (sig !== expect) return null;
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data || !data.exp || Date.now() > Number(data.exp)) return null;
+    return data;
+  } catch (_) {
+    return null;
+  }
 }
 
 function touchSession(token) {
   if (!token) return false;
-  // Signed durable token (sd1.*)
+  // Signed durable token (sd1.*) — supports multiple simultaneous devices
   if (String(token).startsWith('sd1.')) {
-    try {
-      const parts = String(token).split('.');
-      if (parts.length !== 3) return false;
-      const payload = parts[1];
-      const sig = parts[2];
-      const expect = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
-      if (sig !== expect) return false;
-      const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-      if (!data || !data.exp || Date.now() > Number(data.exp)) return false;
-      return true;
-    } catch (_) {
-      return false;
-    }
+    const data = parseSd1Payload(token);
+    if (!data) return false;
+    if (data.sid && getRevokedSessionIds().has(String(data.sid))) return false;
+    return true;
   }
   // Legacy random tokens (pre-fix) held in memory only
   const s = SD_SESSIONS.get(token);
@@ -3206,6 +3272,8 @@ const APP_LOCK_PUBLIC = new Set([
   '/api/app-lock/status',
   '/api/app-lock/verify',
   '/api/app-lock/logout',
+  '/api/app-lock/open-reset-folder',
+  '/api/phone-pair/exchange',
   '/api/health',
   '/api/sqlite-status',
 ]);
@@ -3218,8 +3286,8 @@ globalThis.__sdEnforceAppLock = function sdEnforceAppLock(req, res, next) {
   if (APP_LOCK_PUBLIC.has(p)) return next();
   // Prefix allow for nested public health checks
   if (p === '/api/health' || p.startsWith('/api/app-lock/')) {
-    // status/verify/logout public; set/disable still need session when lock active
-    if (p === '/api/app-lock/status' || p === '/api/app-lock/verify' || p === '/api/app-lock/logout') {
+    // status/verify/logout/open-reset-folder public; set/disable still need session when lock active
+    if (p === '/api/app-lock/status' || p === '/api/app-lock/verify' || p === '/api/app-lock/logout' || p === '/api/app-lock/open-reset-folder') {
       return next();
     }
   }
@@ -3269,15 +3337,25 @@ globalThis.__sdEnforceAppLock = function sdEnforceAppLock(req, res, next) {
 app.post('/api/app-lock/logout', (req, res) => {
   const token = readSessionToken(req);
   if (token) SD_SESSIONS.delete(token);
-  // Rotate signing secret so durable sd1.* tokens cannot be reused after logout
-  try {
-    const meta = readJSON(META_PATH, {}) || {};
-    meta.sessionSecret = crypto.randomBytes(32).toString('hex');
-    meta.sessionRotatedAt = new Date().toISOString();
-    writeJSON(META_PATH, meta);
-    SD_SESSIONS.clear();
-  } catch (e) {
-    console.warn('[session] rotate on logout', e.message);
+  const allDevices = req.body?.allDevices === true;
+  if (allDevices) {
+    // Explicit global sign-out: rotate signing secret to invalidate every device
+    try {
+      const meta = readJSON(META_PATH, {}) || {};
+      meta.sessionSecret = crypto.randomBytes(32).toString('hex');
+      meta.revokedSessionIds = [];
+      meta.sessionRotatedAt = new Date().toISOString();
+      writeJSON(META_PATH, meta);
+      SD_SESSIONS.clear();
+    } catch (e) {
+      console.warn('[session] rotate on global logout', e.message);
+    }
+  } else if (token) {
+    // Per-device logout: revoke only this device's sid so other devices stay logged in
+    const data = parseSd1Payload(token);
+    if (data && data.sid) {
+      revokeSessionId(data.sid, data.exp);
+    }
   }
   res.setHeader('Set-Cookie', 'sd_session=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly');
   res.json({ ok: true, note: 'PIN is a screen lock only. Data files are not encrypted. Session revoked.' });
@@ -3831,9 +3909,7 @@ app.post('/api/control-panel/set-port', (req, res) => {
   }
 });
 
-// Graceful in-app server restart (self-respawns detached child after freeing port so browser tab auto-reconnects!).
-app.post('/api/control-panel/restart', (req, res) => {
-  res.json({ ok: true, message: 'Restarting SD Dynamics server…' });
+function scheduleGracefulSelfRestart(delayMs = 350) {
   setTimeout(() => {
     try { closeSqliteStore(); } catch { /* ignore */ }
     const finishExit = () => {
@@ -3859,7 +3935,107 @@ app.post('/api/control-panel/restart', (req, res) => {
     } catch {
       finishExit();
     }
-  }, 300);
+  }, delayMs);
+}
+
+// Graceful in-app server restart (self-respawns detached child after freeing port so same window auto-reconnects!).
+app.post('/api/control-panel/restart', (req, res) => {
+  res.json({ ok: true, message: 'Restarting SD Dynamics server…' });
+  scheduleGracefulSelfRestart(300);
+});
+
+// Upstream-style same-window self-update from GitHub Releases:
+// Downloads latest update ZIP -> safety backup -> copies ONLY code allowlist -> self-respawns Node server
+// so the user's app window stays open showing the Vista "Starting again…" spinner without re-asking PIN!
+app.post('/api/control-panel/self-update', async (req, res) => {
+  if (!isLocalhostRequest(req)) {
+    return res.status(403).json({ ok: false, error: 'Self-update is allowed only from localhost (this PC).', code: 'localhost-only' });
+  }
+  const workDir = path.join(os.tmpdir(), 'sd-self-upd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+  const zipPath = path.join(workDir, 'update.zip');
+  const extractDir = path.join(workDir, 'extracted');
+  try {
+    const apiRes = await fetch('https://api.github.com/repos/veeranki97/sd-dynamics-erp/releases/latest', {
+      headers: { 'User-Agent': 'SDDynamics-SelfUpdater' },
+    });
+    if (!apiRes.ok) {
+      return res.status(502).json({ ok: false, fallbackToScript: true, error: `GitHub API returned HTTP ${apiRes.status}` });
+    }
+    const rel = await apiRes.json();
+    const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+    const zipAsset = assets.find(a => /update.*\.zip$/i.test(a?.name || '')) || assets.find(a => /\.zip$/i.test(a?.name || ''));
+    if (!zipAsset?.browser_download_url) {
+      return res.status(404).json({ ok: false, error: `Release ${rel?.tag_name || ''} has no .zip update asset.` });
+    }
+    const dlRes = await fetch(zipAsset.browser_download_url, {
+      headers: { 'User-Agent': 'SDDynamics-SelfUpdater' },
+    });
+    if (!dlRes.ok) {
+      return res.status(502).json({ ok: false, fallbackToScript: true, error: `Download failed (HTTP ${dlRes.status})` });
+    }
+    const buf = Buffer.from(await dlRes.arrayBuffer());
+    if (!buf.length || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+      return res.status(400).json({ ok: false, error: 'Downloaded file is not a valid ZIP archive.' });
+    }
+    fs.mkdirSync(extractDir, { recursive: true });
+    fs.writeFileSync(zipPath, buf);
+
+    await new Promise((resolve, reject) => {
+      const child = process.platform === 'win32'
+        ? spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `Expand-Archive -LiteralPath ${JSON.stringify(zipPath)} -DestinationPath ${JSON.stringify(extractDir)} -Force`], { windowsHide: true })
+        : spawn('unzip', ['-o', '-q', zipPath, '-d', extractDir], { windowsHide: true });
+      let err = '';
+      child.stderr.on('data', d => { err += String(d); });
+      child.on('error', reject);
+      child.on('close', code => code === 0 ? resolve() : reject(new Error(err || `extract exit ${code}`)));
+    });
+
+    let srcSys = null;
+    if (fs.existsSync(path.join(extractDir, '_system', 'server.js')) || fs.existsSync(path.join(extractDir, '_system', 'dist', 'index.html'))) {
+      srcSys = path.join(extractDir, '_system');
+    } else if (fs.existsSync(path.join(extractDir, 'server.js')) || fs.existsSync(path.join(extractDir, 'dist', 'index.html'))) {
+      srcSys = extractDir;
+    } else {
+      for (const ent of fs.readdirSync(extractDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const cand = path.join(extractDir, ent.name, '_system');
+        if (fs.existsSync(path.join(cand, 'server.js')) || fs.existsSync(path.join(cand, 'dist', 'index.html'))) {
+          srcSys = cand;
+          break;
+        }
+      }
+    }
+    if (!srcSys) {
+      return res.status(400).json({ ok: false, error: 'Update ZIP is missing _system/server.js or dist/index.html.' });
+    }
+
+    // Safety backup BEFORE modifying any program file
+    const bakDir = path.join(getBackupsDir(), 'pre-update-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19));
+    try { await copyDataSnapshotSafe(bakDir); } catch (bakErr) { console.warn('[self-update] pre-backup warn:', bakErr.message); }
+
+    // Copy ONLY code allowlist — never touch data/, backups/, Saved Invoices/, or port.txt!
+    const allowFiles = ['server.js', 'package.json', 'app-icon.ico'];
+    const allowDirs = ['dist', 'src', '_system-scripts'];
+    for (const f of allowFiles) {
+      const s = path.join(srcSys, f);
+      if (fs.existsSync(s)) fs.copyFileSync(s, path.join(__dirname, f));
+    }
+    for (const d of allowDirs) {
+      const s = path.join(srcSys, d);
+      if (fs.existsSync(s)) fs.cpSync(s, path.join(__dirname, d), { recursive: true, force: true });
+    }
+    const newVersion = String(rel?.tag_name || '').replace(/^v/i, '') || (() => {
+      try { return readJSON(path.join(__dirname, 'package.json'), {}).version; } catch { return ''; }
+    })();
+
+    res.json({ ok: true, restarting: true, version: newVersion, asset: zipAsset.name, backupDir: bakDir });
+    scheduleGracefulSelfRestart(500);
+  } catch (e) {
+    console.warn('[self-update]', e.message);
+    res.status(500).json({ ok: false, fallbackToScript: true, error: e.message || String(e) });
+  } finally {
+    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
 });
 
 // Safe Offline "Update from a file" (ZIP) — takes a safety backup FIRST, NEVER touches data/, backups/, or Saved Invoices/.
@@ -4073,6 +4249,225 @@ app.post('/api/control-panel/set-lan-access', (req, res) => {
 });
 
 // Local Wi-Fi / LAN IP info for Mobile Access QR code
+// ========================
+// Upstream-grade Phone / Tablet Pairing (one-time QR + pairing code + security fingerprint + paired devices)
+// ========================
+const PHONE_PAIR_TTL_MS = 10 * 60 * 1000; // 10 minutes
+let ACTIVE_PHONE_PAIR = null; // { token, code, expiresAt }
+
+function getServerSecurityFingerprint() {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    let seed = String(meta.serverPairSeed || '');
+    if (seed.length < 16) {
+      seed = crypto.randomBytes(24).toString('hex');
+      meta.serverPairSeed = seed;
+      writeJSON(META_PATH, meta);
+    }
+    const raw = crypto.createHash('sha256').update(seed + '|' + getSessionSecret()).digest('hex').slice(0, 16).toUpperCase();
+    return raw.match(/.{1,2}/g).join(' ');
+  } catch {
+    return '00 00 00 00 00 00 00 00';
+  }
+}
+
+function makePairingCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const b = crypto.randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) out += chars[b[i] % chars.length];
+  return out.slice(0, 4) + ' ' + out.slice(4);
+}
+
+function simplifyDeviceLabel(ua = '') {
+  const s = String(ua || '');
+  const osName = /iPhone/i.test(s) ? 'iPhone'
+    : /iPad/i.test(s) ? 'iPad'
+    : /Android/i.test(s) ? 'Android'
+    : /Windows/i.test(s) ? 'Windows PC'
+    : /Mac OS X|Macintosh/i.test(s) ? 'Mac'
+    : 'Device';
+  const browser = /Edg\//i.test(s) ? 'Edge'
+    : /Chrome\//i.test(s) && !/Edg\//i.test(s) ? 'Chrome'
+    : /Safari\//i.test(s) && !/Chrome\//i.test(s) ? 'Safari'
+    : /Firefox\//i.test(s) ? 'Firefox'
+    : 'Browser';
+  return `${osName} · ${browser}`;
+}
+
+function getPairedDevicesClean() {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    const revoked = getRevokedSessionIds();
+    const list = Array.isArray(meta.pairedDevices) ? meta.pairedDevices : [];
+    const now = Date.now();
+    return list.filter(d => d && d.sid && !revoked.has(String(d.sid)) && (!d.exp || Number(d.exp) > now));
+  } catch {
+    return [];
+  }
+}
+
+app.get('/api/phone-pair/info', (req, res) => {
+  try {
+    const active = ACTIVE_PHONE_PAIR && ACTIVE_PHONE_PAIR.expiresAt > Date.now()
+      ? { token: ACTIVE_PHONE_PAIR.token, pairingCode: ACTIVE_PHONE_PAIR.code, expiresAt: ACTIVE_PHONE_PAIR.expiresAt }
+      : null;
+    res.json({
+      ok: true,
+      fingerprint: getServerSecurityFingerprint(),
+      activePair: active,
+      devices: getPairedDevicesClean(),
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/phone-pair/create', (req, res) => {
+  try {
+    const token = crypto.randomBytes(20).toString('base64url');
+    const code = makePairingCode();
+    const expiresAt = Date.now() + PHONE_PAIR_TTL_MS;
+    ACTIVE_PHONE_PAIR = { token, code, expiresAt };
+    res.json({
+      ok: true,
+      pairToken: token,
+      pairingCode: code,
+      expiresAt,
+      fingerprint: getServerSecurityFingerprint(),
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/phone-pair/exchange', (req, res) => {
+  const limited = checkPinRateLimit(req);
+  if (!limited.ok) {
+    return res.status(429).json({ ok: false, error: `Too many attempts. Try again in ${limited.retryAfterSec}s` });
+  }
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    if (!meta.lanAccess && !isLocalLoopback(req)) {
+      return res.status(403).json({ ok: false, error: 'Wi-Fi / Mobile Access is turned off on this PC.' });
+    }
+    if (!ACTIVE_PHONE_PAIR || ACTIVE_PHONE_PAIR.expiresAt <= Date.now()) {
+      recordPinFailure(req);
+      return res.status(400).json({ ok: false, error: 'Pairing QR / code expired. Click "Show a new QR code" on your PC.' });
+    }
+    const rawToken = String(req.body?.pairToken || '').trim();
+    const rawCode = String(req.body?.pairingCode || '').replace(/\s+/g, '').toUpperCase();
+    const expectCode = ACTIVE_PHONE_PAIR.code.replace(/\s+/g, '').toUpperCase();
+    const matched = (rawToken && rawToken === ACTIVE_PHONE_PAIR.token) || (rawCode && rawCode === expectCode);
+    if (!matched) {
+      recordPinFailure(req);
+      return res.status(401).json({ ok: false, error: 'Invalid or already-used pairing code.' });
+    }
+    // Optional PIN check right during pairing when app lock is active
+    const lock = meta.appLock || {};
+    if (lock.enabled && lock.pinHash && lock.pinSalt) {
+      const pin = String(req.body?.pin || '').replace(/\D/g, '');
+      if (!verifyPinHash(pin, lock.pinSalt, lock.pinHash)) {
+        recordPinFailure(req);
+        return res.status(401).json({ ok: false, error: 'Incorrect PIN. Enter the app PIN shown on your PC.' });
+      }
+    }
+    clearPinFailures(req);
+    // One-time use: consume immediately so a leaked QR can never be reused
+    ACTIVE_PHONE_PAIR = null;
+    const token = issueSessionToken();
+    const payload = parseSd1Payload(token);
+    const sid = payload?.sid || crypto.randomBytes(8).toString('hex');
+    const exp = payload?.exp || (Date.now() + SESSION_TTL_MS);
+    const label = simplifyDeviceLabel(req.headers['user-agent']);
+    const ip = String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    const devices = getPairedDevicesClean();
+    devices.push({ sid, label, ip, pairedAt: new Date().toISOString(), exp });
+    meta.pairedDevices = devices.slice(-25);
+    writeJSON(META_PATH, meta);
+    res.setHeader('Set-Cookie', `sd_session=${encodeURIComponent(token)}; Path=/; SameSite=Lax; HttpOnly`);
+    res.json({ ok: true, sessionToken: token, label, fingerprint: getServerSecurityFingerprint() });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/phone-pair/revoke', (req, res) => {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    const revokeAll = req.body?.all === true;
+    const sid = String(req.body?.sid || '').trim();
+    const list = Array.isArray(meta.pairedDevices) ? meta.pairedDevices : [];
+    if (revokeAll) {
+      list.forEach(d => { if (d?.sid) revokeSessionId(d.sid, d.exp); });
+      const freshMeta = readJSON(META_PATH, {}) || {};
+      freshMeta.pairedDevices = [];
+      writeJSON(META_PATH, freshMeta);
+      ACTIVE_PHONE_PAIR = null;
+      return res.json({ ok: true, devices: [], message: 'All paired phones disconnected.' });
+    }
+    const target = list.find(d => d && d.sid === sid);
+    if (target) revokeSessionId(target.sid, target.exp);
+    const freshMeta = readJSON(META_PATH, {}) || {};
+    freshMeta.pairedDevices = (freshMeta.pairedDevices || []).filter(d => d && d.sid !== sid);
+    writeJSON(META_PATH, freshMeta);
+    res.json({ ok: true, devices: getPairedDevicesClean() });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.get('/pair', (req, res) => {
+  const fp = getServerSecurityFingerprint();
+  const qTok = String(req.query?.t || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const meta = readJSON(META_PATH, {}) || {};
+  const pinNeeded = !!(meta.appLock?.enabled && meta.appLock?.pinHash);
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pair Device — SD Dynamics</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(135deg,#0f172a,#1e3a8a);color:#0f172a}
+  .card{width:min(380px,100%);background:#fff;border-radius:18px;padding:22px;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+  h1{margin:0 0 4px;font-size:20px;color:#1d4ed8} p{margin:0 0 14px;font-size:13px;color:#475569;line-height:1.45}
+  .fp{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:10px;padding:9px 12px;font-family:monospace;font-weight:700;letter-spacing:.08em;font-size:13px;text-align:center;margin-bottom:14px}
+  label{display:block;font-size:12px;font-weight:600;color:#334155;margin:10px 0 4px}
+  input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:15px}
+  button{width:100%;margin-top:16px;padding:12px;border:none;border-radius:12px;background:#2563eb;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+  .err{margin-top:10px;color:#b91c1c;font-size:13px;font-weight:600;text-align:center}
+</style></head><body><div class="card">
+<h1>Pair with SD Dynamics</h1>
+<p>Confirm this security code matches the one shown on your PC:</p>
+<div class="fp">${esc(fp)}</div>
+<form id="f">
+  ${qTok ? '' : '<label>Pairing code (from PC)</label><input id="code" placeholder="XXXX XXXX" autocomplete="off" required>'}
+  ${pinNeeded ? '<label>App PIN</label><input id="pin" type="password" inputmode="numeric" placeholder="6 or 8 digit PIN" required>' : ''}
+  <button type="submit">Pair &amp; Open App</button>
+  <div id="err" class="err"></div>
+</form>
+<script>
+document.getElementById('f').addEventListener('submit', async function(e){
+  e.preventDefault();
+  var err = document.getElementById('err'); err.textContent = '';
+  try {
+    var r = await fetch('/api/phone-pair/exchange', {
+      method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        pairToken: ${JSON.stringify(qTok)},
+        pairingCode: (document.getElementById('code')||{}).value || '',
+        pin: (document.getElementById('pin')||{}).value || ''
+      })
+    });
+    var j = await r.json();
+    if (!r.ok || !j.ok) { err.textContent = j.error || 'Pairing failed'; return; }
+    if (j.sessionToken) try { sessionStorage.setItem('sd_session_token', j.sessionToken); sessionStorage.setItem('sd_app_unlocked', '1'); } catch(_){}
+    location.href = '/';
+  } catch (ex) { err.textContent = 'Could not reach PC server.'; }
+});
+</script></div></body></html>`);
+});
+
 app.get('/api/control-panel/network-info', (req, res) => {
   let activePort = STARTING_PORT;
   try {
@@ -4096,6 +4491,18 @@ app.get('/api/control-panel/network-info', (req, res) => {
         }
       }
     }
+    const ipRank = (item) => {
+      const n = String(item.name || '').toLowerCase();
+      const ip = String(item.address || '');
+      const isVirtual = /vethernet|hyper-v|wsl|docker|vmware|virtualbox|loopback|vbox|tap|tun/i.test(n);
+      if (isVirtual) return 90;
+      if (/^192\.168\./.test(ip)) return /wi-?fi|wlan|wireless/i.test(n) ? 1 : 2;
+      if (/^10\./.test(ip)) return /tailscale/i.test(n) ? 5 : 3;
+      if (/^100\./.test(ip)) return 4; // Tailscale CGNAT
+      if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 40;
+      return 20;
+    };
+    lanIps.sort((a, b) => ipRank(a) - ipRank(b));
   } catch { /* ignore */ }
   res.json({
     ok: true,

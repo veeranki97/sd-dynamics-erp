@@ -197,7 +197,7 @@ async function downloadLetterPdf(docData, profile) {
     stampLeftMinX: pageW / 2,
   });
 
-  drawUniversalDocFooter(pdf, { label: 'Official Letter', pageW, marginX });
+  drawUniversalDocFooter(pdf, { label: 'Official Letter', pageW, marginX, profile });
   pdf.save(`${String(docData.refNumber || 'Letter').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`);
 }
 

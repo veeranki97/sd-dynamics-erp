@@ -5192,13 +5192,13 @@ html:not([data-theme="dark"]) .mobile-topbar-btn,
 .invoice-list-panel .data-table thead th {
   position: sticky;
   top: 0;
-  z-index: 5;
-  background: var(--surface, #ffffff);
+  z-index: 6;
+  background: var(--surface, #ffffff) !important;
   box-shadow: 0 1px 0 rgba(0,0,0,0.08);
 }
 :root[data-theme="dark"] .invoice-list-scroll .invoice-list-table thead th,
 :root[data-theme="dark"] .invoice-list-panel .data-table thead th {
-  background: var(--surface, #1e293b);
+  background: var(--surface, #151F32) !important;
 }
 
 /* === SD MERGED PATCH CSS (do not add parallel ux-*.css files) === */

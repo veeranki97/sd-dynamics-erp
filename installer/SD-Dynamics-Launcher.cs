@@ -221,9 +221,33 @@ namespace SDDynamicsLauncher
             catch { icon = SystemIcons.Application; }
 
             var menu = new ContextMenuStrip();
+            string appVer = "";
+            try
+            {
+                string pkgPath = Path.Combine(_sysDir, "package.json");
+                if (File.Exists(pkgPath))
+                {
+                    string txt = File.ReadAllText(pkgPath);
+                    var m = System.Text.RegularExpressions.Regex.Match(txt, "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                    if (m.Success) appVer = m.Groups[1].Value;
+                }
+            }
+            catch { }
+            var titleItem = new ToolStripMenuItem("SD Dynamics" + (appVer != "" ? " " + appVer : ""));
+            titleItem.Enabled = false;
+
             var openItem = new ToolStripMenuItem("Open SD Dynamics");
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += (s, e) => OpenApp();
+
+            var updateItem = new ToolStripMenuItem("Check for updates");
+            updateItem.Click += (s, e) => OpenAppUrl("/?view=controlpanel");
+
+            var booksItem = new ToolStripMenuItem("Open books folder");
+            booksItem.Click += (s, e) => OpenBooksFolder();
+
+            var backupNowItem = new ToolStripMenuItem("Make a backup now");
+            backupNowItem.Click += (s, e) => TriggerBackupNow();
 
             var backupsItem = new ToolStripMenuItem("Open Backups Folder");
             backupsItem.Click += (s, e) => OpenBackups();
@@ -231,10 +255,14 @@ namespace SDDynamicsLauncher
             var restartItem = new ToolStripMenuItem("Restart Server");
             restartItem.Click += (s, e) => RestartServer(true);
 
-            var exitItem = new ToolStripMenuItem("Stop && Exit");
+            var exitItem = new ToolStripMenuItem("Quit (stop the app)");
             exitItem.Click += (s, e) => ExitApp();
 
+            menu.Items.Add(titleItem);
             menu.Items.Add(openItem);
+            menu.Items.Add(updateItem);
+            menu.Items.Add(booksItem);
+            menu.Items.Add(backupNowItem);
             menu.Items.Add(backupsItem);
             menu.Items.Add(restartItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -336,12 +364,51 @@ namespace SDDynamicsLauncher
 
         private void OpenApp()
         {
+            OpenAppUrl("");
+        }
+
+        private void OpenAppUrl(string pathAndQuery)
+        {
             _port = Program.ReadPort(_portFile, 47371);
             if (!Program.IsHealthy(_port))
             {
                 EnsureServerRunning(true);
             }
-            Program.OpenAppWindow("http://127.0.0.1:" + _port);
+            Program.OpenAppWindow("http://127.0.0.1:" + _port + (pathAndQuery ?? ""));
+        }
+
+        private void OpenBooksFolder()
+        {
+            string dir = Path.Combine(_sysDir, "data");
+            try
+            {
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = "\"" + dir + "\"", UseShellExecute = true });
+            }
+            catch { }
+        }
+
+        private void TriggerBackupNow()
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    int p = Program.ReadPort(_portFile, 47371);
+                    var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + p + "/api/control-panel/backup");
+                    req.Method = "POST";
+                    req.ContentLength = 0;
+                    req.Timeout = 15000;
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        _tray.ShowBalloonTip(2500, "SD Dynamics", "Backup completed successfully.", ToolTipIcon.Info);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _tray.ShowBalloonTip(3500, "SD Dynamics", "Backup failed: " + ex.Message + " (unlock PIN in app first if enabled).", ToolTipIcon.Warning);
+                }
+            });
         }
 
         private void OpenBackups()

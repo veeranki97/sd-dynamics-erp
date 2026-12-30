@@ -14,6 +14,10 @@ export default function ControlPanel() {
   const [status, setStatus] = useState(null);
   const [netInfo, setNetInfo] = useState(null);
   const [portInput, setPortInput] = useState('');
+  const [selectedQrHost, setSelectedQrHost] = useState('');
+  const [customQrUrl, setCustomQrUrl] = useState('');
+  const [pairInfo, setPairInfo] = useState({ fingerprint: '', activePair: null, devices: [] });
+  const [pairBusy, setPairBusy] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [savingPort, setSavingPort] = useState(false);
   const [restartSplash, setRestartSplash] = useState({ open: false, message: 'Starting again…', subNote: '' });
@@ -37,16 +41,71 @@ export default function ControlPanel() {
         if (info?.ok) {
           setNetInfo(info);
           setPortInput(String(info.savedPort || info.activePort || 47371));
-          const qrTarget = info.lanIps?.[0]?.url || info.localUrl;
-          if (qrTarget) {
-            QRCode.toDataURL(qrTarget, { width: 148, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
-              .then(setQrDataUrl)
-              .catch(() => {});
-          }
+          const initialHost = info.lanIps?.[0]?.url || info.localUrl || '';
+          setSelectedQrHost(initialHost);
         }
       })
       .catch(() => {});
+    fetch('/api/phone-pair/info')
+      .then(r => r.json())
+      .then(j => { if (j?.ok) setPairInfo({ fingerprint: j.fingerprint || '', activePair: j.activePair || null, devices: j.devices || [] }); })
+      .catch(() => {});
   }, []);
+
+  const createNewPairingQr = async () => {
+    setPairBusy(true);
+    try {
+      const r = await fetch('/api/phone-pair/create', { method: 'POST' });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Could not create pairing code');
+      setPairInfo(prev => ({
+        ...prev,
+        fingerprint: j.fingerprint || prev.fingerprint,
+        activePair: { token: j.pairToken, pairingCode: j.pairingCode, expiresAt: j.expiresAt },
+      }));
+      toast('One-time pairing QR generated (valid 10 min)', 'success', 2500);
+    } catch (e) {
+      toast(e?.message || 'Pairing QR failed', 'error');
+    } finally {
+      setPairBusy(false);
+    }
+  };
+
+  const revokePairedDevice = async (sid, all = false) => {
+    try {
+      const r = await fetch('/api/phone-pair/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(all ? { all: true } : { sid }),
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Revoke failed');
+      setPairInfo(prev => ({ ...prev, devices: j.devices || [], ...(all ? { activePair: null } : {}) }));
+      toast(all ? 'All paired phones disconnected' : 'Device removed', 'success');
+    } catch (e) {
+      toast(e?.message || 'Could not remove device', 'error');
+    }
+  };
+
+  const baseQrHost = (selectedQrHost === '__custom__'
+    ? customQrUrl.trim()
+    : (selectedQrHost || netInfo?.lanIps?.[0]?.url || netInfo?.localUrl || '')).replace(/\/+$/, '');
+  const activeQrUrl = baseQrHost && pairInfo.activePair?.token
+    ? `${baseQrHost}/pair?t=${encodeURIComponent(pairInfo.activePair.token)}`
+    : baseQrHost;
+  const pairExpiryLabel = pairInfo.activePair?.expiresAt
+    ? new Date(pairInfo.activePair.expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+    : '';
+
+  useEffect(() => {
+    if (!activeQrUrl || !/^https?:\/\//i.test(activeQrUrl)) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(activeQrUrl, { width: 160, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } })
+      .then(setQrDataUrl)
+      .catch(() => {});
+  }, [activeQrUrl]);
 
   const savePermanentPort = async () => {
     const p = parseInt(portInput, 10);
@@ -243,10 +302,44 @@ export default function ControlPanel() {
     setBusy(action);
     setLastResult(null);
     if (action === 'update') {
+      // Upstream-style same-window self-update: NO closing window, NO CMD popup, NO lost PIN session!
+      setRestartSplash({
+        open: true,
+        message: 'Downloading & installing update…',
+        subNote: 'A safety backup of your books is created first. This window stays open and refreshes automatically.',
+        steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+        activeStep: 1,
+      });
+      try {
+        const sr = await fetch('/api/control-panel/self-update', { method: 'POST' });
+        const sdata = await sr.json().catch(() => ({ ok: false, fallbackToScript: true }));
+        if (sr.ok && sdata.ok) {
+          setLastResult({ action: 'update', ...sdata });
+          setRestartSplash({
+            open: true,
+            message: sdata.version ? `Updated to v${sdata.version} — starting again…` : 'Starting again…',
+            subNote: 'Your books & PIN session are kept safe. Reloading automatically in a moment.',
+            steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+            activeStep: 3,
+          });
+          setBusy(null);
+          return;
+        }
+        if (!sdata.fallbackToScript) {
+          setRestartSplash({ open: false, message: 'Starting again…', subNote: '' });
+          failProg('Update Failed', sdata.error || 'Could not update.');
+          toast(sdata.error || 'Update failed', 'error', 7000);
+          setBusy(null);
+          return;
+        }
+      } catch (_) {
+        // Fallback to detached script below if self-update cannot complete
+      }
+      setRestartSplash({ open: false, message: 'Starting again…', subNote: '' });
       setProg({
         open: true,
         title: 'Updating SD Dynamics…',
-        message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
+        message: 'Installing the new version via fallback updater.',
         subNote: 'Please do not close this window. Your books are kept as they are.',
         progress: 40,
         indeterminate: true,
@@ -396,6 +489,8 @@ export default function ControlPanel() {
         title="SD Dynamics"
         message={restartSplash.message}
         subNote={restartSplash.subNote}
+        steps={restartSplash.steps || null}
+        activeStep={restartSplash.activeStep || 0}
       />
       <ActionProgressModal {...prog} onClose={() => setProg(p => ({ ...p, open: false }))} />
       <input
@@ -518,27 +613,33 @@ export default function ControlPanel() {
       </div>
 
       {netInfo && (
-        <div className="glass-panel p-6 mt-6" style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 1.3fr) minmax(220px, 1fr)', gap: '1.25rem', alignItems: 'center' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--primary)', marginBottom: 8 }}>
-              <Lock size={18} />
-              <h3 style={{ margin: 0, fontSize: '1rem' }}>Permanent Server Port (Google Drive OAuth)</h3>
+        <div className="glass-panel mt-6" style={{ padding: '1rem 1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          {/* Compact Permanent Server Port bar */}
+          <div style={{
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+            gap: '0.65rem 1rem', paddingBottom: '0.75rem', borderBottom: '1px solid var(--border)',
+          }}>
+            <div style={{ minWidth: 220 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--primary)', fontWeight: 700, fontSize: '0.9rem' }}>
+                <Lock size={15} /> Permanent Server Port <span style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.75rem' }}>(Google Drive OAuth)</span>
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                Locked in <code>data/port.txt</code> · URI: <code>http://127.0.0.1:{portInput || netInfo.activePort}</code>
+                {Number(portInput) !== Number(netInfo.activePort) && <span style={{ color: '#d97706', marginLeft: 6 }}>(Restart to apply)</span>}
+              </div>
             </div>
-            <p style={{ margin: '0 0 10px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-              Locks your local port in <code>data/port.txt</code> so your Google Drive Authorized Redirect URI stays permanent across restarts.
-            </p>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <input
                 type="number"
                 min="1024"
                 max="65535"
                 className="form-input"
-                style={{ width: 120, fontSize: '0.9rem', fontWeight: 700 }}
+                style={{ width: 96, height: 32, fontSize: '0.85rem', fontWeight: 700 }}
                 value={portInput}
                 onChange={e => setPortInput(e.target.value)}
               />
               <button type="button" className="btn btn-primary btn-sm" disabled={savingPort} onClick={savePermanentPort}>
-                {savingPort ? 'Saving…' : 'Save Permanent Port'}
+                {savingPort ? 'Saving…' : 'Save Port'}
               </button>
               <button
                 type="button"
@@ -548,56 +649,159 @@ export default function ControlPanel() {
                   navigator.clipboard?.writeText(uri).then(() => toast(`Copied ${uri}`, 'success')).catch(() => {});
                 }}
               >
-                <Copy size={13} /> Copy URI
+                <Copy size={12} /> Copy URI
               </button>
-            </div>
-            <div style={{ marginTop: 8, fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              Google Cloud URI: <code>http://127.0.0.1:{portInput || netInfo.activePort}</code>
-              {Number(portInput) !== Number(netInfo.activePort) && <span style={{ color: '#d97706', marginLeft: 8 }}>(Restart app to switch from {netInfo.activePort})</span>}
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '12px 14px', borderRadius: 12, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
-            {qrDataUrl && (
-              <img src={qrDataUrl} alt="Mobile access QR" style={{ width: 108, height: 108, borderRadius: 8, background: '#fff', padding: 4, border: '1px solid var(--border)', flexShrink: 0 }} />
-            )}
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.9rem', marginBottom: 4 }}>
-                <Smartphone size={15} color="var(--primary)" /> Mobile Access QR
-              </div>
-              <div style={{ fontSize: '0.75rem', wordBreak: 'break-all', marginBottom: 6 }}>
-                <code>{netInfo.lanIps?.[0]?.url || netInfo.localUrl}</code>
-              </div>
-              <p style={{ margin: '0 0 8px', fontSize: '0.72rem', color: 'var(--text-muted)', lineHeight: 1.4 }}>
-                {netInfo.lanEnabled
-                  ? 'Same Wi-Fi ready! Scan with your phone camera (allow port in Windows Firewall if blocked).'
-                  : netInfo.lanConfigured
-                    ? 'Wi-Fi Access is saved ON — restart SD Dynamics once so your phone can connect.'
-                    : 'Currently localhost-only (127.0.0.1), so phones cannot reach it yet. Click below to enable Wi-Fi Access.'}
-              </p>
+          {/* Compact full-width Phone/Tablet Pairing panel */}
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: 138, flexShrink: 0 }}>
+              {qrDataUrl ? (
+                <img src={qrDataUrl} alt="Mobile pairing QR" style={{ width: 138, height: 138, borderRadius: 10, background: '#fff', padding: 5, border: '1px solid var(--border)', boxSizing: 'border-box' }} />
+              ) : (
+                <div style={{ width: 138, height: 138, borderRadius: 10, background: '#fff', border: '1px dashed var(--border)', display: 'grid', placeItems: 'center', fontSize: 11, color: 'var(--text-muted)', textAlign: 'center', padding: 6, boxSizing: 'border-box' }}>
+                  Click &ldquo;New QR code&rdquo;
+                </div>
+              )}
               <button
                 type="button"
-                className={`btn btn-sm ${netInfo.lanConfigured || netInfo.lanEnabled ? 'btn-secondary' : 'btn-primary'}`}
-                style={{ fontSize: 11.5, padding: '4px 10px' }}
-                onClick={async () => {
-                  const next = !(netInfo.lanConfigured || netInfo.lanEnabled);
-                  try {
-                    const r = await fetch('/api/control-panel/set-lan-access', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ enabled: next }),
-                    });
-                    const j = await r.json();
-                    if (!r.ok || !j.ok) throw new Error(j.error || 'Failed');
-                    setNetInfo(prev => prev ? { ...prev, lanConfigured: next } : prev);
-                    toast(j.message, 'success', 6500);
-                  } catch (e) {
-                    toast(e?.message || 'Could not update Wi-Fi setting', 'error');
-                  }
-                }}
+                className="btn btn-secondary btn-sm"
+                disabled={pairBusy}
+                onClick={createNewPairingQr}
+                style={{ width: '100%', fontSize: '0.72rem', padding: '4px 6px' }}
               >
-                {netInfo.lanConfigured || netInfo.lanEnabled ? 'Disable Wi-Fi Access' : 'Enable Wi-Fi Access'}
+                {pairBusy ? 'Generating…' : 'Show a new QR code'}
               </button>
+              <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+                {pairInfo.activePair
+                  ? <>Once, until <strong>{pairExpiryLabel}</strong></>
+                  : 'Valid 10 min · one-time'}
+              </div>
+              <select
+                className="form-input"
+                aria-label="Address for the code"
+                value={selectedQrHost}
+                onChange={e => setSelectedQrHost(e.target.value)}
+                style={{ width: '100%', fontSize: '0.7rem', padding: '3px 5px', borderRadius: 7 }}
+              >
+                {(netInfo.lanIps || []).map(ip => (
+                  <option key={ip.url} value={ip.url}>
+                    {ip.address} ({ip.name})
+                  </option>
+                ))}
+                {netInfo.localUrl && (
+                  <option value={netInfo.localUrl}>127.0.0.1 (This PC only)</option>
+                )}
+                <option value="__custom__">Custom / Tailscale / HTTPS…</option>
+              </select>
+              {selectedQrHost === '__custom__' && (
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="https://your-tailscale-url"
+                  value={customQrUrl}
+                  onChange={e => setCustomQrUrl(e.target.value)}
+                  style={{ width: '100%', fontSize: '0.7rem', padding: '3px 5px', borderRadius: 7 }}
+                />
+              )}
+            </div>
+
+            <div style={{ minWidth: 260, flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.9rem' }}>
+                  <Smartphone size={15} color="var(--primary)" /> Use on phone or tablet (One-time pairing)
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${netInfo.lanConfigured || netInfo.lanEnabled ? 'btn-secondary' : 'btn-primary'}`}
+                    style={{ fontSize: 11.5, padding: '4px 10px' }}
+                    onClick={async () => {
+                      const next = !(netInfo.lanConfigured || netInfo.lanEnabled);
+                      try {
+                        const r = await fetch('/api/control-panel/set-lan-access', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ enabled: next }),
+                        });
+                        const j = await r.json();
+                        if (!r.ok || !j.ok) throw new Error(j.error || 'Failed');
+                        setNetInfo(prev => prev ? { ...prev, lanConfigured: next } : prev);
+                        toast(j.message, 'success', 6500);
+                      } catch (e) {
+                        toast(e?.message || 'Could not update Wi-Fi setting', 'error');
+                      }
+                    }}
+                  >
+                    {netInfo.lanConfigured || netInfo.lanEnabled ? 'Disable Wi-Fi Access' : 'Enable Wi-Fi Access'}
+                  </button>
+                  {baseQrHost && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ fontSize: 11.5, padding: '4px 10px' }}
+                      onClick={() => {
+                        navigator.clipboard?.writeText(activeQrUrl || baseQrHost).then(() => toast('Pairing address copied', 'success')).catch(() => {});
+                      }}
+                    >
+                      <Copy size={12} /> Copy address
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ fontSize: '0.72rem', color: '#78350f', background: '#fef3c7', border: '1px solid #fde68a', borderRadius: 8, padding: '6px 10px', lineHeight: 1.4 }}>
+                <strong>Firewall tip:</strong> If Windows asks about <em>Node.js</em>, tick <strong>Private networks</strong> only (leave Public unticked) → <strong>Allow</strong>.
+              </div>
+
+              <ol style={{ margin: 0, paddingLeft: 18, fontSize: '0.74rem', color: 'var(--text)', lineHeight: 1.45 }}>
+                <li>Same Wi-Fi (or Tailscale/VPN) → scan QR or open <code>{baseQrHost ? `${baseQrHost}/pair` : '—'}</code>.</li>
+                <li>Match the <strong>Security code</strong> below on your phone, then tap <strong>Pair &amp; Open App</strong> (PIN required if enabled).</li>
+              </ol>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 8, background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.72rem' }}>
+                  <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Security code</span>
+                  <strong style={{ fontFamily: 'monospace', letterSpacing: '0.06em', fontSize: '0.74rem', whiteSpace: 'nowrap' }}>{pairInfo.fingerprint || '—'}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 8, background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.72rem' }}>
+                  <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Pairing code</span>
+                  <strong style={{ fontFamily: 'monospace', letterSpacing: '0.08em', fontSize: '0.78rem', color: 'var(--primary)', whiteSpace: 'nowrap' }}>
+                    {pairInfo.activePair?.pairingCode || '—'}
+                  </strong>
+                </div>
+              </div>
+
+              <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                {netInfo.lanEnabled
+                  ? `Same Wi-Fi ready on port ${netInfo.activePort || ''}.`
+                  : netInfo.lanConfigured
+                    ? 'Wi-Fi Access saved ON — restart SD Dynamics once so your phone can connect.'
+                    : 'Localhost-only (127.0.0.1). Enable Wi-Fi Access and restart once for phone access.'}
+                {' '}Outside Wi-Fi? Use <strong>Tailscale</strong> or Cloudflare Tunnel (never raw port-forwarding).
+              </div>
+
+              {pairInfo.devices.length > 0 && (
+                <div style={{ padding: '7px 10px', borderRadius: 8, background: 'var(--bg-secondary)', border: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700 }}>Paired devices ({pairInfo.devices.length})</span>
+                    <button type="button" className="btn btn-secondary btn-sm" style={{ fontSize: '0.67rem', padding: '1px 7px', color: '#dc2626' }} onClick={() => revokePairedDevice('', true)}>
+                      Disconnect all
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    {pairInfo.devices.map(d => (
+                      <div key={d.sid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.71rem', gap: 8 }}>
+                        <span><strong>{d.label}</strong> · <span style={{ color: 'var(--text-muted)' }}>{d.ip}</span></span>
+                        <button type="button" className="btn btn-secondary btn-sm" style={{ fontSize: '0.66rem', padding: '1px 7px', color: '#dc2626' }} onClick={() => revokePairedDevice(d.sid)}>
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

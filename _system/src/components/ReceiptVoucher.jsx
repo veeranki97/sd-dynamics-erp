@@ -479,7 +479,7 @@ export default function ReceiptVoucher() {
       });
 
       // 6) Universal Footer
-      drawUniversalDocFooter(doc, { label: title, pageW, marginX: mx });
+      drawUniversalDocFooter(doc, { label: title, pageW, marginX: mx, profile: prof });
       doc.save(String(rcpNo).replace(/[/\\:*?"<>|]+/g, '-') + '.pdf');
     } catch (e) {
       console.error(e);

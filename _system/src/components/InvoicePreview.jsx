@@ -1447,13 +1447,24 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                 <td style={{ padding: 6, textAlign: 'center', verticalAlign: 'bottom', height: 1 }}>
                   <div style={{ border: '1px solid #000', padding: '4px 6px 6px', minHeight: 72 }}>
                     <div style={{ fontSize: 10 }}>For <strong>{profile?.businessName || 'Company'}</strong></div>
-                    {showSignature && (profile?.signature || _ps.signatureImage) && (
-                      <img src={profile?.signature || _ps.signatureImage} alt="Sign" style={{ maxHeight: 36, margin: '4px auto 2px', display: 'block' }} />
+                    {showSignature && (profile?.signature || _ps.signatureImage || profile?.stamp || _ps.stampImage) && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, margin: '4px auto 2px', position: 'relative' }}>
+                        {(profile?.stamp || _ps.stampImage) && (
+                          <img src={profile?.stamp || _ps.stampImage} alt="Stamp" style={{
+                            maxHeight: 46, maxWidth: 50, objectFit: 'contain',
+                            opacity: 0.86, mixBlendMode: 'multiply', transform: 'rotate(-4deg)',
+                            flexShrink: 0,
+                          }} />
+                        )}
+                        {(profile?.signature || _ps.signatureImage) && (
+                          <img src={profile?.signature || _ps.signatureImage} alt="Sign" style={{ maxHeight: 36, display: 'block', position: 'relative', zIndex: 1 }} />
+                        )}
+                      </div>
                     )}
                     <div style={{ marginTop: 8, fontSize: 7, color: '#111827', lineHeight: 1.25 }}>
-                      ✓ Digitally Signed<br />
-                      Signed by: {profile?.businessName || 'Authorised'}<br />
-                      Date: {new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST<br />
+                      ✓ Electronically Authorised<br />
+                      Authorised by: {profile?.businessName || 'Authorised'}<br />
+                      Issued: {new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST<br />
                       Location: {profile?.state || 'India'}
                     </div>
                     <div style={{ marginTop: 6, fontSize: 9, borderTop: '1px solid #000', paddingTop: 3 }}>Authorised Signatory</div>
@@ -1863,20 +1874,33 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
           // via Print Settings). Same for the signatory name.
           const printCfg = _ps;  // v1.10.4 — reuse top-of-function read
           const sigImg = profile?.signature || (printCfg.signatureShow !== false ? printCfg.signatureImage : null);
+          const stampImg = profile?.stamp || profile?.companyStamp || printCfg.stampImage || null;
           const sigName = profile?.businessName || printCfg.signatureName;
-          if (!showSignature || !sigImg) return null;
+          if (!showSignature || (!sigImg && !stampImg)) return null;
           return (
             <div className="inv-signature">
               {showSignatoryText && (
                 <p className="inv-sig-label">
                   Authorized Signatory
-                  <span style={{ display: 'block', color: '#111827', fontSize: '0.72rem', fontWeight: 600, marginTop: 4 }}>✓ Digitally Signed</span>
+                  <span style={{ display: 'block', color: '#111827', fontSize: '0.72rem', fontWeight: 600, marginTop: 4 }}>✓ Electronically Authorised</span>
                 </p>
               )}
-              <img src={sigImg} alt="Signature" style={{
-                maxHeight: '60px', maxWidth: '180px', objectFit: 'contain',
-                display: 'block', marginLeft: 'auto', marginBottom: '0.4rem'
-              }} />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, marginBottom: '0.4rem' }}>
+                {stampImg && (
+                  <img src={stampImg} alt="Business Stamp" style={{
+                    maxHeight: `${Math.min(72, Math.max(40, profile?.stampHeight || 58))}px`,
+                    maxWidth: 76, objectFit: 'contain',
+                    opacity: 0.86, mixBlendMode: 'multiply', transform: 'rotate(-4deg)',
+                    pointerEvents: 'none', flexShrink: 0,
+                  }} />
+                )}
+                {sigImg && (
+                  <img src={sigImg} alt="Signature" style={{
+                    maxHeight: '60px', maxWidth: '180px', objectFit: 'contain',
+                    display: 'block', position: 'relative', zIndex: 1,
+                  }} />
+                )}
+              </div>
               <p className="inv-sig-name">{sigName}</p>
             </div>
           );

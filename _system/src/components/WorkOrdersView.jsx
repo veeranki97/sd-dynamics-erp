@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Plus, Trash2, ClipboardList, Search, X, Target, IndianRupee, TrendingUp, Mail, FolderKanban, FileText, ShoppingCart, Receipt, Wallet, CalendarDays, Building2 } from 'lucide-react';
 import {
   getAllWorkOrders, getAllExpenses, getAllPurchases, getAllPurchaseOrders, saveWorkOrder, deleteWorkOrder,
-  getAllBills, getAllClients, getAllCostCenters, getAllProducts,
+  getAllBillsSlim, getAllClients, getAllCostCenters, getAllProducts,
 } from '../store';
 import { calcWOUsage, emptyWOItem, calcItemAmount, deriveWOStatus, resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
 import { formatCurrency, getFYOptions } from '../utils';
@@ -201,20 +201,28 @@ export default function WorkOrdersView({ onConvertToInvoice, onOpenInvoice }) {
   const load = async () => {
     setLoading(true);
     try {
-      const [wos, bs, cs, pos, pbs, exps] = await Promise.all([
-        getAllWorkOrders(), getAllBills(), getAllClients(),
+      // Render work orders immediately; use slim bills (~98% smaller) and never block on secondary errors
+      const wos = await getAllWorkOrders().catch((e) => {
+        console.error('[WorkOrdersView.load workorders]', e);
+        return [];
+      });
+      setList(Array.isArray(wos) ? wos : (wos?.items || []));
+      setLoading(false);
+
+      const [bs, cs, pos, pbs, exps] = await Promise.all([
+        getAllBillsSlim().catch(() => []),
+        getAllClients().catch(() => []),
         getAllPurchaseOrders().catch(() => []),
         getAllPurchases().catch(() => []),
         getAllExpenses().catch(() => []),
       ]);
-      setList(Array.isArray(wos) ? wos : (wos?.items || []));
       setBills(Array.isArray(bs) ? bs : (bs?.items || []));
       setClients((cs || []).filter(c => !c.isVendor && c.type !== 'vendor'));
-      setPurchaseOrders(pos || []);
-      setPurchases(pbs || []);
-      setExpenses(exps || []);
-      try { getAllProducts().then(setProductCatalog).catch(() => setProductCatalog([])); } catch (_) {}
-    getAllCostCenters().then(setCostCenters).catch(() => {});
+      setPurchaseOrders(Array.isArray(pos) ? pos : []);
+      setPurchases(Array.isArray(pbs) ? pbs : []);
+      setExpenses(Array.isArray(exps) ? exps : []);
+      getAllProducts().then(setProductCatalog).catch(() => setProductCatalog([]));
+      getAllCostCenters().then(setCostCenters).catch(() => {});
     } catch (e) {
       console.error('[WorkOrdersView.load]', e);
       toast('Failed to load Work Orders: ' + (e?.message || 'network'), 'error');

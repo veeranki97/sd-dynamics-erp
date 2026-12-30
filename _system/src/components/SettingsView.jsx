@@ -1,6 +1,7 @@
 import ChartSettingsPanel from './ChartSettingsPanel';
 import AppearancePanel from './AppearancePanel';
 import ActionProgressModal from './ActionProgressModal';
+import RestartingSplash from './RestartingSplash';
 import EinvoiceSettingsPanel from './EinvoiceSettingsPanel';
 import GlMappingPanel from './GlMappingPanel';
 import { useState, useEffect, useRef } from 'react';
@@ -25,6 +26,7 @@ import {
 import {
   Save, Upload, Download, Plus, Trash2, Edit3, Image as ImageIcon,
   PenTool, Cloud, CloudOff, Building2, Hash, RefreshCw, Save as SaveIcon,
+  Settings, ShieldCheck, Printer, Mail, Palette, BookOpen, DatabaseBackup, Lock, Boxes, Search, Stamp,
 } from 'lucide-react';
 import { initGoogleDrive, isConnected, disconnect } from '../services/googleDrive';
 import { toast } from './Toast';
@@ -76,15 +78,15 @@ const S = {
 };
 
 const SETTINGS_TABS = [
-  { id: 'company', label: 'Company profile', sections: ['section-company', 'section-profiles'] },
-  { id: 'gst', label: 'GST & e-Invoice', sections: ['section-einvoice'] },
-  { id: 'print', label: 'Invoice & print', sections: ['section-print', 'section-terms'] },
-  { id: 'mail', label: 'Mail & templates', sections: ['section-email-tpl'] },
-  { id: 'charts', label: 'Appearance & charts', sections: ['section-appearance', 'section-charts'] },
-  { id: 'glmap', label: 'GL mapping', sections: ['section-gl-map'] },
-  { id: 'backup', label: 'Backup & trash', sections: ['section-backups', 'section-cloud', 'section-data'] },
-  { id: 'security', label: 'Security', sections: ['section-applock', 'section-updates'] },
-  { id: 'modules', label: 'Modules & region', sections: ['section-modules', 'section-region'] },
+  { id: 'company', label: 'Company', desc: 'Profile, bank & logo', group: 'Business', Icon: Building2, color: '#2563eb', sections: ['section-company', 'section-profiles'] },
+  { id: 'gst', label: 'GST & e-Invoice', desc: 'Tax, IRN & GSP rules', group: 'Business', Icon: ShieldCheck, color: '#0891b2', sections: ['section-einvoice'] },
+  { id: 'print', label: 'Print & PDF', desc: 'Templates, numbering & terms', group: 'Documents', Icon: Printer, color: '#7c3aed', sections: ['section-print', 'section-terms'] },
+  { id: 'mail', label: 'Mail & templates', desc: 'SMTP & message presets', group: 'Documents', Icon: Mail, color: '#0d9488', sections: ['section-email-tpl'] },
+  { id: 'charts', label: 'Appearance', desc: 'Theme, colours & charts', group: 'Workspace', Icon: Palette, color: '#db2777', sections: ['section-appearance', 'section-charts'] },
+  { id: 'modules', label: 'Features & region', desc: 'Modules & country mode', group: 'Workspace', Icon: Boxes, color: '#ea580c', sections: ['section-modules', 'section-region'] },
+  { id: 'glmap', label: 'GL mapping', desc: 'Ledger account links', group: 'Workspace', Icon: BookOpen, color: '#4f46e5', sections: ['section-gl-map'] },
+  { id: 'backup', label: 'Backups', desc: 'Local, Drive & encrypted', group: 'System', Icon: DatabaseBackup, color: '#059669', sections: ['section-backups', 'section-cloud', 'section-data'] },
+  { id: 'security', label: 'Security & updates', desc: 'PIN lock & self-updater', group: 'System', Icon: Lock, color: '#dc2626', sections: ['section-applock', 'section-updates'] },
 ];
 const JUMP_NAV_SECTIONS = SETTINGS_TABS.flatMap((t) => t.sections.map((id) => [id, t.label]));
 
@@ -446,6 +448,7 @@ export default function SettingsView({ onSaved }) {
   const [saveBarH, setSaveBarH] = useState(48);
   const [updatingNow, setUpdatingNow] = useState(false);
   const [actProg, setActProg] = useState({ open: false, title: '', message: '', subNote: '', progress: 0, indeterminate: false, state: 'running' });
+  const [selfRestart, setSelfRestart] = useState({ open: false, message: 'Starting again…', subNote: '', steps: null, activeStep: 0 });
 
   useEffect(() => {
     const el = saveBarRef.current;
@@ -515,6 +518,7 @@ export default function SettingsView({ onSaved }) {
   const fileInputRef = useRef(null);
   const logoInputRef = useRef(null);
   const sigInputRef = useRef(null);
+  const stampInputRef = useRef(null);
   const companyFormRef = useRef(null);
   const visibleCountries = getCountriesForRegion(regionMode);
 
@@ -816,16 +820,34 @@ export default function SettingsView({ onSaved }) {
 
   const handleSettingsUpdateNow = async () => {
     setUpdatingNow(true);
-    setActProg({
+    setSelfRestart({
       open: true,
-      title: 'Updating SD Dynamics…',
-      message: 'Installing the new version. The app closes and opens again by itself in about a minute.',
-      subNote: 'Please do not close this window. Your books are kept as they are.',
-      progress: 50,
-      indeterminate: true,
-      state: 'running',
+      message: 'Downloading & installing update…',
+      subNote: 'A safety backup of your books is created first. This window stays open and refreshes automatically.',
+      steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+      activeStep: 1,
     });
     try {
+      const sr = await fetch('/api/control-panel/self-update', { method: 'POST' });
+      const sdata = await sr.json().catch(() => ({ ok: false, fallbackToScript: true }));
+      if (sr.ok && sdata.ok) {
+        setSelfRestart({
+          open: true,
+          message: sdata.version ? `Updated to v${sdata.version} — starting again…` : 'Starting again…',
+          subNote: 'Your books & PIN session are kept safe. Reloading automatically in a moment.',
+          steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+          activeStep: 3,
+        });
+        return;
+      }
+      if (!sdata.fallbackToScript) {
+        setSelfRestart({ open: false, message: 'Starting again…', subNote: '', steps: null, activeStep: 0 });
+        setActProg({ open: true, title: 'Update Failed', message: sdata.error || 'Could not update.', progress: 100, indeterminate: false, state: 'error' });
+        toast(`Update failed — ${sdata.error || 'unknown'}`, 'error', 8000);
+        setUpdatingNow(false);
+        return;
+      }
+      setSelfRestart({ open: false, message: 'Starting again…', subNote: '', steps: null, activeStep: 0 });
       const fn = storeApi.runUpdateNow;
       if (typeof fn === 'function') {
         const result = await fn();
@@ -835,17 +857,17 @@ export default function SettingsView({ onSaved }) {
           setUpdatingNow(false);
           return;
         }
-        // Keep the silent sliding blue bar visible while the updater swaps files and restarts the app automatically
+        setSelfRestart({
+          open: true,
+          message: 'Updating & starting again…',
+          subNote: 'Reloading automatically once the updater finishes.',
+          steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+          activeStep: 2,
+        });
         return;
       }
-      setActProg(p => ({ ...p, open: false }));
-      const data = await storeApi.apiFetch('/api/check-update');
-      if (data.updateAvailable) {
-        toast(`v${data.latest} available — open Control Panel → Update Now.`, 'info', 10000);
-      } else {
-        toast(data.error || 'No auto-updater in this build. Use Control Panel → Update Now.', 'warning', 8000);
-      }
     } catch (e) {
+      setSelfRestart({ open: false, message: 'Starting again…', subNote: '', steps: null, activeStep: 0 });
       setActProg({ open: true, title: 'Update Failed', message: e.message || 'error', progress: 100, indeterminate: false, state: 'error' });
       toast('Update failed: ' + (e.message || 'error'), 'error');
     }
@@ -1071,7 +1093,7 @@ export default function SettingsView({ onSaved }) {
     setProfile({
       businessName: '', address: '', city: '', state: '', pin: '', country: detectCountryFromBrowser(),
       gstin: '', pan: '', email: '', phone: '', bankName: '', accountNumber: '', ifsc: '', swift: '',
-      logo: '', logoHeight: 48, signature: '', upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices',
+      logo: '', logoHeight: 48, signature: '', stamp: '', stampHeight: 58, upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices',
     });
     setTaxIdWarning('');
     companyFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1084,7 +1106,57 @@ export default function SettingsView({ onSaved }) {
   };
 
   return (
-    <div className="settings-container" style={{ maxWidth: 920, margin: '0 auto' }}>
+    <div className="settings-container sd-settings-modern" style={{ maxWidth: 1240, margin: '0 auto', paddingBottom: 32 }}>
+      <style>{`
+        .sd-settings-shell {
+          display: grid;
+          grid-template-columns: 256px minmax(0, 1fr);
+          gap: 1.1rem;
+          align-items: start;
+        }
+        .sd-settings-sidebar {
+          position: sticky;
+          top: ${saveBarH + 10}px;
+          background: var(--card-bg, #fff);
+          border: 1px solid var(--border);
+          border-radius: 14px;
+          padding: 0.75rem;
+          box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+        }
+        .sd-settings-nav-btn {
+          width: 100%;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 0.5rem 0.6rem;
+          border-radius: 10px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: var(--text);
+          cursor: pointer;
+          text-align: left;
+          transition: all 0.15s ease;
+          margin-bottom: 2px;
+        }
+        .sd-settings-nav-btn:hover {
+          background: var(--bg-secondary, rgba(148,163,184,0.12));
+        }
+        .sd-settings-nav-btn.is-active {
+          background: rgba(37, 99, 235, 0.1);
+          border-color: rgba(37, 99, 235, 0.22);
+          box-shadow: inset 3px 0 0 #2563eb;
+        }
+        .sd-settings-content [data-settings-section] {
+          border-radius: 14px !important;
+          box-shadow: 0 2px 14px rgba(15, 23, 42, 0.04);
+        }
+        .sd-settings-mobile-nav { display: none; }
+        @media (max-width: 880px) {
+          .sd-settings-shell { grid-template-columns: 1fr; }
+          .sd-settings-sidebar { display: none; }
+          .sd-settings-mobile-nav { display: flex; }
+        }
+      `}</style>
       {/* Sticky save bar */}
       <div
         ref={saveBarRef}
@@ -1097,12 +1169,14 @@ export default function SettingsView({ onSaved }) {
           alignItems: 'center',
           gap: '0.6rem',
           flexWrap: 'wrap',
-          padding: '0.5rem 0.85rem',
+          padding: '0.55rem 0.95rem',
           borderBottom: unsaved.length ? '2px solid #f59e0b' : '1px solid var(--border)',
-          background: unsaved.length ? 'rgba(245, 158, 11, 0.1)' : 'var(--card-bg, #fff)',
-          boxShadow: '0 2px 10px rgba(15, 23, 42, 0.06)',
-          borderRadius: '0 0 8px 8px',
-          marginBottom: 8,
+          background: unsaved.length ? 'rgba(245, 158, 11, 0.12)' : 'rgba(var(--card-bg-rgb, 255, 255, 255), 0.92)',
+          backdropFilter: 'blur(12px) saturate(1.4)',
+          WebkitBackdropFilter: 'blur(12px) saturate(1.4)',
+          boxShadow: '0 4px 16px rgba(15, 23, 42, 0.06)',
+          borderRadius: '0 0 12px 12px',
+          marginBottom: 12,
         }}
       >
         <span
@@ -1129,24 +1203,19 @@ export default function SettingsView({ onSaved }) {
         </button>
       </div>
 
-      {/* Search + header */}
-      <div style={{ marginBottom: 10 }}>
-        <input
-          type="search"
-          className="form-input"
-          placeholder="Search settings…"
-          value={settingsSearch}
-          onChange={(e) => setSettingsSearch(e.target.value)}
-          aria-label="Search settings"
-          style={{ maxWidth: 360 }}
-        />
-      </div>
-
+      <RestartingSplash
+        open={selfRestart.open}
+        title="SD Dynamics"
+        message={selfRestart.message}
+        subNote={selfRestart.subNote}
+        steps={selfRestart.steps}
+        activeStep={selfRestart.activeStep}
+      />
       <PageHeader
-        icon="⚙"
+        icon={<Settings size={20} />}
         title="Settings"
-        subtitle="Business profile, branding, integrations and data"
-        meta={`${JUMP_NAV_SECTIONS.length} sections`}
+        subtitle="Company, features, print & PDF, appearance, backups & updates"
+        meta={`${SETTINGS_TABS.length} sections`}
       >
         <HelpButton title="Settings — how to use">
           <ul style={{ paddingLeft: '1.1rem', margin: 0, fontSize: '0.85rem' }}>
@@ -1162,40 +1231,29 @@ export default function SettingsView({ onSaved }) {
         </HelpButton>
       </PageHeader>
 
-      {/* Jump nav */}
+      {/* Mobile horizontal jump pills */}
       <nav
-        className="settings-jumpnav"
-        aria-label="Settings sections"
+        className="sd-settings-mobile-nav"
+        aria-label="Settings sections (mobile)"
         style={{
-          position: 'sticky',
-          top: saveBarH + 4,
-          zIndex: 30,
-          background: 'rgba(var(--card-bg-rgb, 255, 255, 255), 0.9)',
-          backdropFilter: 'saturate(1.4) blur(10px)',
-          WebkitBackdropFilter: 'saturate(1.4) blur(10px)',
-          border: '1px solid var(--border)',
-          borderRadius: 10,
-          padding: '0.4rem 0.55rem',
-          marginBottom: '0.85rem',
-          display: 'flex',
-          gap: '0.3rem',
+          gap: '0.35rem',
           flexWrap: 'nowrap',
           alignItems: 'center',
           overflowX: 'auto',
-          scrollbarWidth: 'thin',
+          paddingBottom: 6,
+          marginBottom: 10,
         }}
       >
-        <span style={{ fontSize: '0.62rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 4, flexShrink: 0 }}>
-          Jump
-        </span>
         {SETTINGS_TABS.map((tab) => {
           const active = settingsTab === tab.id;
+          const TabIcon = tab.Icon;
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => {
                 setSettingsTab(tab.id);
+                setSettingsSearch('');
                 const first = tab.sections[0];
                 if (first) {
                   setActiveSection(first);
@@ -1204,10 +1262,13 @@ export default function SettingsView({ onSaved }) {
                 }
               }}
               style={{
-                fontSize: '0.74rem',
-                padding: '0.32rem 0.65rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: '0.75rem',
+                padding: '0.38rem 0.72rem',
                 borderRadius: 999,
-                fontWeight: active ? 700 : 500,
+                fontWeight: active ? 700 : 550,
                 cursor: 'pointer',
                 background: active ? 'var(--primary)' : 'var(--bg-secondary)',
                 color: active ? '#fff' : 'var(--text)',
@@ -1216,13 +1277,76 @@ export default function SettingsView({ onSaved }) {
                 flexShrink: 0,
               }}
             >
+              {TabIcon ? <TabIcon size={13.5} /> : null}
               {tab.label}
             </button>
           );
         })}
       </nav>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+      {/* Upstream-inspired 2-column Settings shell */}
+      <div className="sd-settings-shell">
+        <aside className="sd-settings-sidebar" aria-label="Settings navigation">
+          <div style={{ position: 'relative', marginBottom: '0.75rem' }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' }} />
+            <input
+              type="search"
+              className="form-input"
+              placeholder="Search settings…"
+              value={settingsSearch}
+              onChange={(e) => setSettingsSearch(e.target.value)}
+              aria-label="Search settings"
+              style={{ width: '100%', paddingLeft: 30, fontSize: '0.8rem', borderRadius: 9 }}
+            />
+          </div>
+          {['Business', 'Documents', 'Workspace', 'System'].map((groupName) => (
+            <div key={groupName} style={{ marginBottom: '0.6rem' }}>
+              <div style={{ fontSize: '0.64rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)', padding: '0.2rem 0.5rem 0.25rem' }}>
+                {groupName}
+              </div>
+              {SETTINGS_TABS.filter((t) => t.group === groupName).map((tab) => {
+                const active = !settingsSearch.trim() && settingsTab === tab.id;
+                const TabIcon = tab.Icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    className={`sd-settings-nav-btn${active ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setSettingsTab(tab.id);
+                      setSettingsSearch('');
+                      const first = tab.sections[0];
+                      if (first) {
+                        setActiveSection(first);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
+                    }}
+                  >
+                    <span style={{
+                      width: 30, height: 30, borderRadius: 8, flexShrink: 0,
+                      display: 'grid', placeItems: 'center',
+                      background: active ? tab.color : 'var(--bg-secondary, rgba(148,163,184,0.14))',
+                      color: active ? '#fff' : tab.color,
+                      boxShadow: active ? `0 4px 10px ${tab.color}40` : 'none',
+                    }}>
+                      {TabIcon ? <TabIcon size={15} /> : null}
+                    </span>
+                    <span style={{ minWidth: 0, flex: 1 }}>
+                      <span style={{ display: 'block', fontSize: '0.8rem', fontWeight: active ? 700 : 600, color: active ? '#1d4ed8' : 'var(--text)', lineHeight: 1.2 }}>
+                        {tab.label}
+                      </span>
+                      <span style={{ display: 'block', fontSize: '0.69rem', color: 'var(--text-muted)', lineHeight: 1.25, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {tab.desc}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </aside>
+
+        <div className="sd-settings-content" style={{ display: 'flex', flexDirection: 'column', gap: 0, minWidth: 0 }}>
 
         {/* ── Company Details ── */}
         <form
@@ -1633,7 +1757,7 @@ export default function SettingsView({ onSaved }) {
 
           {/* Branding */}
           <h3 style={{ ...S.sectionTitle, marginTop: '1.15rem' }}>Branding</h3>
-          <div style={S.formGrid}>
+          <div style={{ ...S.formGrid, gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label className="form-label" style={S.label}>Business Logo</label>
               <div className="upload-area">
@@ -1663,9 +1787,31 @@ export default function SettingsView({ onSaved }) {
                 )}
                 <input ref={logoInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => handleImageUpload('logo', e)} />
               </div>
+              <label style={{
+                display: 'inline-flex', alignItems: 'flex-start', gap: 7, marginTop: 8,
+                fontSize: '0.73rem', cursor: 'pointer', color: 'var(--text-secondary)', lineHeight: 1.35,
+              }}>
+                <input
+                  type="checkbox"
+                  checked={!!profile.showLogoInMenu}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setProfile(prev => {
+                      const next = { ...prev, showLogoInMenu: checked };
+                      try {
+                        localStorage.setItem('sd_show_logo_in_menu', checked ? '1' : '0');
+                        window.dispatchEvent(new CustomEvent('sd-brand-updated', { detail: { showLogoInMenu: checked, logo: next.logo, businessName: next.businessName } }));
+                      } catch {}
+                      return next;
+                    });
+                  }}
+                  style={{ width: 14, height: 14, accentColor: 'var(--primary)', marginTop: 2, flexShrink: 0 }}
+                />
+                <span>Show my business name and logo in the app&apos;s menu (top left)</span>
+              </label>
             </div>
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label" style={S.label}>Signature / Stamp</label>
+              <label className="form-label" style={S.label}>Authorised Signature</label>
               <div className="upload-area">
                 {profile.signature ? (
                   <div className="upload-preview">
@@ -1678,6 +1824,48 @@ export default function SettingsView({ onSaved }) {
                   </button>
                 )}
                 <input ref={sigInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => handleImageUpload('signature', e)} />
+              </div>
+            </div>
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label" style={S.label}>Business Stamp / Seal</label>
+              <div className="upload-area">
+                {profile.stamp ? (
+                  <div className="logo-upload-section">
+                    <div className="logo-preview-box" style={{ background: '#fff' }}>
+                      <img
+                        src={profile.stamp}
+                        alt="Business Stamp"
+                        style={{
+                          height: `${profile.stampHeight || 58}px`,
+                          maxWidth: 110,
+                          objectFit: 'contain',
+                          display: 'block',
+                          opacity: 0.85,
+                          mixBlendMode: 'multiply',
+                          transform: 'rotate(-7deg)',
+                        }}
+                      />
+                      <button type="button" className="icon-btn icon-btn-red upload-remove" onClick={() => removeImage('stamp')}><Trash2 size={13} /></button>
+                    </div>
+                    <div className="logo-size-control" style={{ marginTop: 6 }}>
+                      <label className="form-label" style={{ ...S.label, marginBottom: 2 }}>Stamp size</label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: '0.65rem', color: '#94a3b8' }}>S</span>
+                        <input type="range" min="36" max="96" value={profile.stampHeight || 58}
+                          onChange={(e) => setProfile(prev => ({ ...prev, stampHeight: Number(e.target.value) }))}
+                          className="logo-slider" />
+                        <span style={{ fontSize: '0.65rem', color: '#94a3b8' }}>L</span>
+                      </div>
+                      <span style={{ fontSize: '0.62rem', color: '#94a3b8' }}>{profile.stampHeight || 58}px · Transparent PNG blends like real ink</span>
+                    </div>
+                    <button type="button" className="upload-change-btn" onClick={() => stampInputRef.current?.click()}>Change Stamp</button>
+                  </div>
+                ) : (
+                  <button type="button" className="upload-btn" onClick={() => stampInputRef.current?.click()}>
+                    <Stamp size={18} /><span>Upload Round Seal</span><span className="upload-hint">Transparent PNG recommended</span>
+                  </button>
+                )}
+                <input ref={stampInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => handleImageUpload('stamp', e)} />
               </div>
             </div>
           </div>
@@ -1864,89 +2052,157 @@ export default function SettingsView({ onSaved }) {
           <div style={S.between}>
             <div>
               <h3 style={{ ...S.sectionTitle, marginBottom: 2 }}>Modules</h3>
-              <p style={{ ...S.muted, margin: 0 }}>Turn off features you don’t need. Sidebar hides them; data stays.</p>
-        <div style={{ marginTop: '0.5rem', marginBottom: '0.35rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
-            try {
-              sessionStorage.setItem('gst_currentView', 'workflows');
-              window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'workflows' }));
-            } catch (_) {}
-          }}>Open Workflow rules</button>
-          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Approval / automation rules (moved out of side nav to free space)</span>
-        </div>
+              <p style={{ ...S.muted, margin: 0 }}>Toggle features on or off with switches. Hidden modules keep all your data safely intact.</p>
             </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={resetModules}>Reset to default</button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                try {
+                  sessionStorage.setItem('gst_currentView', 'workflows');
+                  window.dispatchEvent(new CustomEvent('sd-navigate', { detail: 'workflows' }));
+                } catch (_) {}
+              }}>Open Workflow rules</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={resetModules}>Reset to default</button>
+            </div>
           </div>
-          <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
-            {FEATURE_GROUPS.map(group => (
-              <div key={group.id} className="surface-card" style={{ padding: '0.5rem 0.65rem' }}>
-                <div style={{ fontWeight: 600, fontSize: '0.78rem', marginBottom: 2 }}>{group.label}</div>
-                <p style={{ ...S.muted, margin: '0 0 6px' }}>{group.description}</p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  {group.modules.map(mod => {
-                    const enabled = isModuleEnabled(mod.id, enabledModules);
-                    if (mod.indiaOnly && regionMode === 'international') return null;
-                    return (
-                      <label key={mod.id} style={{
-                        display: 'flex', alignItems: 'flex-start', gap: 6,
-                        fontSize: '0.75rem', cursor: mod.core ? 'not-allowed' : 'pointer',
-                        opacity: mod.core ? 0.55 : 1,
-                      }}>
-                        <input type="checkbox" checked={enabled} disabled={mod.core}
-                          onChange={() => !mod.core && toggleModule(mod.id)}
-                          style={{ width: 14, height: 14, accentColor: 'var(--primary)', marginTop: 2 }} />
-                        <span style={{ lineHeight: 1.35 }}>
-                          {mod.label}
-                          {mod.core && <span style={{ fontSize: '0.62rem', color: '#94a3b8', marginLeft: 4 }}>(always on)</span>}
-                          {mod.indiaOnly && <span style={{ fontSize: '0.62rem', color: '#94a3b8', marginLeft: 4 }} title="India-only">🇮🇳</span>}
-                        </span>
-                      </label>
-                    );
-                  })}
-                  {group.id === 'directory' && (
-                    <div style={{ marginTop: 4, paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.75rem', cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={!!stockAlerts.enabled}
-                          onChange={async (e) => {
-                            const next = { ...stockAlerts, enabled: e.target.checked };
-                            setStockAlerts(next);
-                            try {
-                              await saveStockAlertSettings(next);
-                              setStockSaved(JSON.stringify(next));
-                              toast(next.enabled ? 'Low-stock alerts enabled' : 'Low-stock alerts turned off', 'success', 2000);
-                            } catch { toast('Failed to save low-stock preference', 'error'); }
+          <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+            {FEATURE_GROUPS.map(group => {
+              const visibleMods = group.modules.filter(m => !(m.indiaOnly && regionMode === 'international'));
+              const activeCount = visibleMods.filter(m => isModuleEnabled(m.id, enabledModules)).length;
+              const renderSwitch = (checked, disabled, onClick, labelText) => (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={checked}
+                  aria-label={labelText}
+                  disabled={disabled}
+                  onClick={onClick}
+                  style={{
+                    position: 'relative',
+                    width: 36,
+                    height: 20,
+                    borderRadius: 999,
+                    border: 'none',
+                    padding: 0,
+                    flexShrink: 0,
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    background: checked ? 'var(--primary, #2563eb)' : 'var(--border, #cbd5e1)',
+                    opacity: disabled ? 0.55 : 1,
+                    transition: 'background 0.18s ease',
+                  }}
+                >
+                  <span style={{
+                    position: 'absolute',
+                    top: 2,
+                    left: checked ? 18 : 2,
+                    width: 16,
+                    height: 16,
+                    borderRadius: '50%',
+                    background: '#ffffff',
+                    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.28)',
+                    transition: 'left 0.18s ease',
+                  }} />
+                </button>
+              );
+              return (
+                <div
+                  key={group.id}
+                  className="surface-card"
+                  style={{
+                    padding: '0.75rem 0.85rem',
+                    borderRadius: 12,
+                    border: '1px solid var(--border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--text)' }}>{group.label}</div>
+                    <span style={{
+                      fontSize: '0.65rem',
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'var(--bg-secondary, #f1f5f9)',
+                      color: 'var(--text-muted, #64748b)',
+                      whiteSpace: 'nowrap',
+                    }}>
+                      {activeCount}/{visibleMods.length} on
+                    </span>
+                  </div>
+                  <p style={{ ...S.muted, margin: 0 }}>{group.description}</p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 2 }}>
+                    {visibleMods.map((mod, idx) => {
+                      const enabled = isModuleEnabled(mod.id, enabledModules);
+                      return (
+                        <div
+                          key={mod.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: '6px 2px',
+                            borderTop: idx > 0 ? '1px solid color-mix(in srgb, var(--border) 60%, transparent)' : 'none',
+                            fontSize: '0.76rem',
                           }}
-                          style={{ width: 14, height: 14, accentColor: 'var(--primary)' }}
-                        />
-                        <span>Low-stock alerts</span>
-                      </label>
-                      {stockAlerts.enabled && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, paddingLeft: 20, fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                          <span>Threshold ≤</span>
-                          <input
-                            type="number"
-                            min="0"
-                            max="9999"
-                            className="form-input"
-                            style={{ width: 58, height: 24, padding: '2px 6px', fontSize: '0.72rem' }}
-                            value={stockAlerts.threshold}
-                            onChange={e => setStockAlerts(prev => ({ ...prev, threshold: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
-                            onBlur={async () => {
-                              try {
-                                await saveStockAlertSettings(stockAlerts);
-                                setStockSaved(JSON.stringify(stockAlerts));
-                              } catch { /* ignore */ }
-                            }}
-                          />
+                        >
+                          <div style={{ minWidth: 0, lineHeight: 1.3 }}>
+                            <span style={{ fontWeight: 500, color: enabled ? 'var(--text)' : 'var(--text-muted)' }}>
+                              {mod.label}
+                            </span>
+                            {mod.core && <span style={{ fontSize: '0.62rem', color: '#94a3b8', marginLeft: 5 }}>Always on</span>}
+                            {mod.indiaOnly && <span style={{ fontSize: '0.62rem', color: '#94a3b8', marginLeft: 5 }} title="India-only">IN</span>}
+                          </div>
+                          {renderSwitch(enabled, !!mod.core, () => !mod.core && toggleModule(mod.id), mod.label)}
                         </div>
-                      )}
+                      );
+                    })}
+                    {group.id === 'directory' && (
+                      <div style={{ marginTop: 4, paddingTop: 8, borderTop: '1px dashed var(--border)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: '0.76rem' }}>
+                          <span style={{ fontWeight: 500 }}>Low-stock alerts</span>
+                          {renderSwitch(
+                            !!stockAlerts.enabled,
+                            false,
+                            async () => {
+                              const next = { ...stockAlerts, enabled: !stockAlerts.enabled };
+                              setStockAlerts(next);
+                              try {
+                                await saveStockAlertSettings(next);
+                                setStockSaved(JSON.stringify(next));
+                                toast(next.enabled ? 'Low-stock alerts enabled' : 'Low-stock alerts turned off', 'success', 2000);
+                              } catch { toast('Failed to save low-stock preference', 'error'); }
+                            },
+                            'Low-stock alerts'
+                          )}
+                        </div>
+                        {stockAlerts.enabled && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                            <span>Threshold ≤</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="9999"
+                              className="form-input"
+                              style={{ width: 58, height: 24, padding: '2px 6px', fontSize: '0.72rem' }}
+                              value={stockAlerts.threshold}
+                              onChange={e => setStockAlerts(prev => ({ ...prev, threshold: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                              onBlur={async () => {
+                                try {
+                                  await saveStockAlertSettings(stockAlerts);
+                                  setStockSaved(JSON.stringify(stockAlerts));
+                                } catch { /* ignore */ }
+                              }}
+                            />
+                          </div>
+                        )}
                     </div>
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -2233,6 +2489,7 @@ export default function SettingsView({ onSaved }) {
         </div>
       )}
       <ActionProgressModal {...actProg} onClose={() => setActProg(p => ({ ...p, open: false }))} />
+      </div>
     </div>
   );
 }

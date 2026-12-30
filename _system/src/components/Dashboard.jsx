@@ -298,6 +298,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
     [allBills, profile],
   );
   const [purchasesList, setPurchasesList] = useState([]);
+  const [clients, setClients] = useState([]);
   const [filtered, setFiltered] = useState([]);
   // v1.10.66 (#64 item 3) — the headline cards are computed from `bills`, the
   // list already narrowed to the active business. They used to be summed in
@@ -343,7 +344,9 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
         byMonth[m] = (byMonth[m] || 0) + (b.totalAmount || 0);
       }
       const cn = b.clientName || b.data?.client?.name || 'Unknown';
-      byClient[cn] = (byClient[cn] || 0) + (b.totalAmount || 0);
+      const cliRec = (clients || []).find(c => String(c?.name || '').trim().toLowerCase() === String(cn).trim().toLowerCase());
+      const groupKey = (cliRec?.parentGroup && String(cliRec.parentGroup).trim()) || cn;
+      byClient[groupKey] = (byClient[groupKey] || 0) + (b.totalAmount || 0);
     }
     const monthKeys = Object.keys(byMonth).sort().slice(-6);
     const topClients = Object.entries(byClient).sort((a,b) => b[1]-a[1]).slice(0, 5).map(([name, amount]) => ({ name, amount }));
@@ -386,7 +389,7 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
     });
     const gstBreakdown = { cgst: gstC, sgst: gstS, igst: gstI };
     return { byCurrency, count: bills.length, byMonth, monthKeys, topClients, topSites, salesByState, aging, gstBreakdown, gstByMonth };
-  }, [bills]);
+  }, [bills, clients]);
 
   const secondaryKpis = useMemo(() => {
     const now = new Date();
@@ -457,10 +460,10 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
   const [visibleColumns, setVisibleColumns] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('gst_dashboardColumns') || 'null');
-      if (saved && typeof saved === 'object') return saved;
+      if (saved && typeof saved === 'object') return { paid: true, ...saved };
     } catch { /* ignore */ }
     return {
-      date: true, invoice: true, type: true, client: true, amount: true,
+      date: true, invoice: true, type: true, client: true, amount: true, paid: true,
       status: true, actions: true, printed: false, currency: false, dueDate: true, daysOverdue: true, workOrder: true,
     };
   });
@@ -482,7 +485,6 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
   const [editPaymentModal, setEditPaymentModal] = useState(null);
   const [paymentInput, setPaymentInput] = useState({ amount: '', tds: '', charges: '', date: '', mode: 'bank-transfer', note: '' });
   const [showRemindAll, setShowRemindAll] = useState(false);
-  const [clients, setClients] = useState([]);
   const [lowStockProducts, setLowStockProducts] = useState([]);
   const [dashRange, setDashRange] = useState(() => (getChartPrefs()?.dateRange || '12M'));
 
@@ -2307,7 +2309,7 @@ const openPaymentModal = (bill) => {
                 className="btn btn-secondary btn-sm"
                 style={{ fontSize: '0.7rem', padding: '2px 8px' }}
                 onClick={() => setVisibleColumns({
-                  date: true, invoice: true, type: true, client: true, amount: true,
+                  date: true, invoice: true, type: true, client: true, amount: true, paid: true,
                   status: true, actions: true, printed: false, currency: false, dueDate: true, daysOverdue: true, workOrder: true,
                 })}
               >
@@ -2317,7 +2319,7 @@ const openPaymentModal = (bill) => {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
               {[
                 ['date', 'Date'], ['invoice', 'Invoice #'], ['type', 'Type'],
-                ['client', 'Client'], ['amount', 'Amount'], ['currency', 'Currency'],
+                ['client', 'Client'], ['amount', 'Amount'], ['paid', 'Paid'], ['currency', 'Currency'],
                 ['status', 'Status'], ['dueDate', 'Due date'], ['daysOverdue', 'Days Overdue'], ['workOrder', 'Work Order'],
                 ['printed', 'Print count'], ['actions', 'Actions'],
               ].map(([key, label]) => (
@@ -2408,10 +2410,9 @@ const openPaymentModal = (bill) => {
             {bills.length === 0 && <button className="btn btn-primary" onClick={onNew}><Plus size={18} /> Create Invoice</button>}
           </div>
         ) : (
-          <div className="table-scroll">
-            <div className="invoice-list-scroll" style={{ maxHeight: 'max(280px, calc(100vh - 340px))', overflow: 'auto', position: 'relative' }}>
-            <table className="data-table invoice-dense-table invoice-list-table">
-              <thead style={{ position: 'sticky', top: 0, zIndex: 5, background: 'var(--surface, #fff)', boxShadow: '0 1px 0 rgba(0,0,0,0.08)' }}>
+          <div className="table-scroll invoice-list-scroll" style={{ maxHeight: 'max(320px, calc(100vh - 235px))', overflow: 'auto', position: 'relative' }}>
+            <table className="data-table invoice-dense-table invoice-list-table" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+              <thead style={{ position: 'sticky', top: 0, zIndex: 6, background: 'var(--surface, #fff)', boxShadow: '0 1px 0 rgba(0,0,0,0.08)' }}>
                 <tr>
                   <th style={{ width: '32px', padding: '0.5rem 0.25rem 0.5rem 0.75rem' }}>
                     <input type="checkbox"
@@ -2430,7 +2431,7 @@ const openPaymentModal = (bill) => {
                   {visibleColumns.daysOverdue && <th>Days Overdue</th>}
                   {visibleColumns.workOrder && <th>Work Order</th>}
                   {visibleColumns.printed && <th>Printed</th>}
-                  <th>Paid</th>
+                  {visibleColumns.paid !== false && <th>Paid</th>}
                   {visibleColumns.status && <th>Status</th>}
                   {visibleColumns.actions && <th>Actions</th>}
                 </tr>
@@ -2552,7 +2553,9 @@ const openPaymentModal = (bill) => {
                         return label || (id ? String(id) : <span className="cell-empty">—</span>);
                       })()}</td>}
                       {visibleColumns.printed && <td className="text-muted" style={{ textAlign: 'center' }}>{Number(bill.printedCount) || 0}×</td>}
-                      <td className="text-muted">{(bill.paidAmount || 0) > 0 ? formatCurrency(bill.paidAmount, billCurrency) : <span className="cell-empty">—</span>}</td>
+                      {visibleColumns.paid !== false && (
+                        <td className="text-muted">{(bill.paidAmount || 0) > 0 ? formatCurrency(bill.paidAmount, billCurrency) : <span className="cell-empty">—</span>}</td>
+                      )}
                       {visibleColumns.status && <td>
                         {(() => {
                           const st = String(status || '').toLowerCase();
@@ -2627,8 +2630,8 @@ const openPaymentModal = (bill) => {
                             );
                           }
                           return (
-                            <span className="type-badge" style={{ background: sc.bg, color: sc.color }} title="Document type (not a payment status)">
-                              {(INVOICE_TYPES[bill.invoiceType || 'tax-invoice']?.label) || bill.invoiceType || '—'}
+                            <span className="type-badge" style={{ background: '#f1f5f9', color: '#475569' }} title="Document lifecycle status (no payment action yet)">
+                              Draft
                             </span>
                           );
                         })()}
@@ -2716,7 +2719,6 @@ const openPaymentModal = (bill) => {
                 })}
               </tbody>
             </table>
-            </div>
           </div>
         )}
       </div>

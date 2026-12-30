@@ -707,12 +707,18 @@ export default function PrintSettings() {
             <ToggleRow label="Show UPI QR code" value={settings.showUPI} onChange={v => set({ showUPI: v })}
               hint="Payment QR on invoice (needs UPI ID in company profile)." />
             {settings.showUPI && (
-              <SelectRow label="UPI QR size" value={settings.qrSize} onChange={v => set({ qrSize: v })}
-                options={[
-                  ['small', 'Small (60 × 60 px)'],
-                  ['medium', 'Medium (90 × 90 px)'],
-                  ['large', 'Large (120 × 120 px)'],
-                ]} />
+              <>
+                <SelectRow label="UPI QR size" value={settings.qrSize} onChange={v => set({ qrSize: v })}
+                  options={[
+                    ['small', 'Small (60 × 60 px)'],
+                    ['medium', 'Medium (90 × 90 px)'],
+                    ['large', 'Large (120 × 120 px)'],
+                  ]} />
+                <ToggleRow label="Show UPI ID text under QR" value={settings.showUpiId !== false} onChange={v => set({ showUpiId: v })}
+                  hint="Lets clients type or copy your UPI ID if scanning fails." />
+                <ToggleRow label="Show payable amount under QR" value={settings.showUpiAmount !== false} onChange={v => set({ showUpiAmount: v })}
+                  hint="Confirms the QR matches the invoice total before paying." />
+              </>
             )}
           </SettingGroup>
 
