@@ -4,6 +4,7 @@ import ActionProgressModal from './ActionProgressModal';
 import RestartingSplash from './RestartingSplash';
 import EinvoiceSettingsPanel from './EinvoiceSettingsPanel';
 import GlMappingPanel from './GlMappingPanel';
+import PfxCertificateCard from './PfxCertificateCard';
 import { useState, useEffect, useRef } from 'react';
 import {
   getProfile, saveProfile, exportAllData, importData, inspectBackup,
@@ -2359,6 +2360,7 @@ export default function SettingsView({ onSaved }) {
             <strong> Screen lock only — the database is not encrypted.</strong>
           </p>
           <AppLockSettingsPanel />
+          <PfxCertificateCard />
           <SetupChecklistPanel profile={profile} />
           <SmtpSettingsPanel />
         </div>

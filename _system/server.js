@@ -7,6 +7,8 @@ import os from 'os';
 import zlib from 'zlib';
 import crypto from 'crypto';
 import { registerMailRoutes } from './src/mailRoutes.js';
+import { protectSecret, revealSecret } from './src/utils/secretStore.js';
+import { inspectPfxBuffer, signPdfBufferWithPfx } from './src/utils/pfxPdfSigner.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 // v1.10.31 — Data-F3.1: share computeInvoiceTotals with the client so
@@ -61,6 +63,8 @@ function mergeMetaPreservingSecrets(existingMeta, incomingMeta) {
   else delete merged.smtp;
   if (cur.sessionSecret) merged.sessionSecret = cur.sessionSecret;
   else delete merged.sessionSecret;
+  if (cur.pdfSigning && typeof cur.pdfSigning === 'object') merged.pdfSigning = cur.pdfSigning;
+  else delete merged.pdfSigning;
   return merged;
 }
 
@@ -805,11 +809,15 @@ function stripBillMedia(b) {
   if (!prof || typeof prof !== 'object') return { ...b, _slim: true };
   const hasHeavy = (typeof prof.logo === 'string' && prof.logo.length > 200)
     || (typeof prof.signature === 'string' && prof.signature.length > 200)
+    || (typeof prof.stamp === 'string' && prof.stamp.length > 200)
+    || (typeof prof.companyStamp === 'string' && prof.companyStamp.length > 200)
     || (typeof prof.qrImage === 'string' && prof.qrImage.length > 200);
   if (!hasHeavy) return b;
   const nextProf = { ...prof };
   if (typeof nextProf.logo === 'string' && nextProf.logo.length > 200) delete nextProf.logo;
   if (typeof nextProf.signature === 'string' && nextProf.signature.length > 200) delete nextProf.signature;
+  if (typeof nextProf.stamp === 'string' && nextProf.stamp.length > 200) delete nextProf.stamp;
+  if (typeof nextProf.companyStamp === 'string' && nextProf.companyStamp.length > 200) delete nextProf.companyStamp;
   if (typeof nextProf.qrImage === 'string' && nextProf.qrImage.length > 200) delete nextProf.qrImage;
   return { ...b, _slim: true, data: { ...b.data, profile: nextProf } };
 }
@@ -2937,6 +2945,11 @@ function scrubAppLockForExport(meta) {
   }
   // Never export session signing secret (forged cookies if leaked)
   delete out.sessionSecret;
+  // Never export .pfx signing password
+  if (out.pdfSigning && typeof out.pdfSigning === 'object') {
+    const { passEncrypted, ...prest } = out.pdfSigning;
+    out.pdfSigning = { ...prest, hasSavedPassword: !!passEncrypted };
+  }
   return out;
 }
 
@@ -2948,6 +2961,10 @@ function scrubMetaValueForGet(key, value) {
   if (key === 'appLock' && value && typeof value === 'object') {
     const { pinHash, pinSalt, ...rest } = value;
     return { ...rest, pinConfigured: !!(pinHash && pinSalt) };
+  }
+  if (key === 'pdfSigning' && value && typeof value === 'object') {
+    const { passEncrypted, ...rest } = value;
+    return { ...rest, hasSavedPassword: !!passEncrypted };
   }
   return value;
 }
@@ -4245,6 +4262,159 @@ app.post('/api/control-panel/set-lan-access', (req, res) => {
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message || String(e) });
+  }
+});
+
+// ========================
+// Cryptographic .pfx / .p12 PDF Digital Signing (DPAPI-protected locally, never backed up)
+// ========================
+const DEFAULT_PFX_TARGETS = {
+  invoice: true,
+  quotation: true,
+  proforma: true,
+  delivery: false,
+  creditNote: true,
+  purchaseOrder: true,
+  receipt: true,
+  letter: true,
+  bdv: true,
+};
+const pfxSecretFilePath = () => path.join(DATA_DIR, 'secrets', 'signing-cert.pfx.enc');
+
+function buildPfxStatusPayload(meta) {
+  const cfg = (meta && meta.pdfSigning && typeof meta.pdfSigning === 'object') ? meta.pdfSigning : {};
+  const encExists = fs.existsSync(pfxSecretFilePath());
+  const validToMs = cfg.validTo ? Date.parse(cfg.validTo) : 0;
+  const daysUntilExpiry = validToMs ? Math.floor((validToMs - Date.now()) / 86400000) : null;
+  const isExpired = validToMs ? Date.now() > validToMs : false;
+  return {
+    ok: true,
+    configured: encExists && !!cfg.subjectCN,
+    enabled: encExists && cfg.enabled !== false,
+    subjectCN: cfg.subjectCN || '',
+    subjectO: cfg.subjectO || '',
+    issuerCN: cfg.issuerCN || '',
+    serialNumber: cfg.serialNumber || '',
+    validFrom: cfg.validFrom || '',
+    validTo: cfg.validTo || '',
+    daysUntilExpiry,
+    isExpired,
+    hasSavedPassword: !!cfg.passEncrypted,
+    targets: { ...DEFAULT_PFX_TARGETS, ...(cfg.targets || {}) },
+  };
+}
+
+app.get('/api/pdf/pfx-status', (req, res) => {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    res.json(buildPfxStatusPayload(meta));
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/pdf/pfx-upload', (req, res) => {
+  try {
+    const pfxBase64 = String(req.body?.pfxBase64 || '').trim();
+    const password = String(req.body?.password ?? '');
+    const savePassword = req.body?.savePassword !== false;
+    if (!pfxBase64) return res.status(400).json({ ok: false, error: 'Missing .pfx file data' });
+    const pfxBuf = Buffer.from(pfxBase64, 'base64');
+    const info = inspectPfxBuffer(pfxBuf, password);
+
+    const secretsDir = path.join(DATA_DIR, 'secrets');
+    fs.mkdirSync(secretsDir, { recursive: true });
+    const encryptedPfx = protectSecret(pfxBuf.toString('base64'));
+    fs.writeFileSync(pfxSecretFilePath(), encryptedPfx, 'utf8');
+
+    const meta = readJSON(META_PATH, {}) || {};
+    const prevTargets = meta.pdfSigning?.targets || {};
+    meta.pdfSigning = {
+      enabled: true,
+      subjectCN: info.subjectCN,
+      subjectO: info.subjectO,
+      issuerCN: info.issuerCN,
+      serialNumber: info.serialNumber,
+      validFrom: info.validFrom,
+      validTo: info.validTo,
+      passEncrypted: savePassword ? protectSecret(password) : '',
+      targets: { ...DEFAULT_PFX_TARGETS, ...prevTargets },
+      updatedAt: new Date().toISOString(),
+    };
+    writeJSON(META_PATH, meta);
+    res.json(buildPfxStatusPayload(meta));
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e?.message || String(e) });
+  }
+});
+
+app.post('/api/pdf/pfx-targets', (req, res) => {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    if (!meta.pdfSigning) meta.pdfSigning = {};
+    if (typeof req.body?.enabled === 'boolean') meta.pdfSigning.enabled = req.body.enabled;
+    if (req.body?.targets && typeof req.body.targets === 'object') {
+      const next = { ...DEFAULT_PFX_TARGETS, ...(meta.pdfSigning.targets || {}) };
+      for (const k of Object.keys(DEFAULT_PFX_TARGETS)) {
+        if (typeof req.body.targets[k] === 'boolean') next[k] = req.body.targets[k];
+      }
+      meta.pdfSigning.targets = next;
+    }
+    writeJSON(META_PATH, meta);
+    res.json(buildPfxStatusPayload(meta));
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.delete('/api/pdf/pfx', (req, res) => {
+  try {
+    const p = pfxSecretFilePath();
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+    const meta = readJSON(META_PATH, {}) || {};
+    delete meta.pdfSigning;
+    writeJSON(META_PATH, meta);
+    res.json(buildPfxStatusPayload(meta));
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/pdf/sign-pfx', async (req, res) => {
+  try {
+    const meta = readJSON(META_PATH, {}) || {};
+    const cfg = meta.pdfSigning || {};
+    const docType = String(req.body?.docType || 'invoice');
+    const targets = { ...DEFAULT_PFX_TARGETS, ...(cfg.targets || {}) };
+    if (!fs.existsSync(pfxSecretFilePath()) || !cfg.enabled || !targets[docType]) {
+      return res.json({ ok: true, skipped: true, signedBase64: req.body?.pdfBase64 || '' });
+    }
+    const rawEnc = fs.readFileSync(pfxSecretFilePath(), 'utf8');
+    const pfxBuf = Buffer.from(revealSecret(rawEnc), 'base64');
+    const password = req.body?.password != null && req.body.password !== ''
+      ? String(req.body.password)
+      : (cfg.passEncrypted ? revealSecret(cfg.passEncrypted) : '');
+    if (!cfg.passEncrypted && !req.body?.password) {
+      return res.status(400).json({ ok: false, error: 'Certificate password not saved — re-upload .pfx in Settings → Security' });
+    }
+    const pdfBase64 = String(req.body?.pdfBase64 || '').trim();
+    if (!pdfBase64) return res.status(400).json({ ok: false, error: 'Missing PDF data' });
+    const out = await signPdfBufferWithPfx(Buffer.from(pdfBase64, 'base64'), pfxBuf, password, {
+      reason: req.body?.reason,
+      location: req.body?.location,
+      contactInfo: req.body?.contactInfo,
+    });
+    res.json({
+      ok: true,
+      skipped: false,
+      signedBase64: out.signedBuf.toString('base64'),
+      signer: out.signer,
+      issuer: out.issuer,
+      validTo: out.validTo,
+      isExpired: out.isExpired,
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e?.message || String(e) });
   }
 });
 

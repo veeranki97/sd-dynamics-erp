@@ -3,6 +3,7 @@ import { FileText, Zap, Plus, Download, Trash2, Edit3, Save, X } from 'lucide-re
 import PageHeader from './PageHeader';
 import { getProfile, getAllClients, getAllWorkOrders, apiFetch } from '../store';
 import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
+import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
 import { confirmAction } from './ConfirmModal';
 import { toast } from './Toast';
 
@@ -198,7 +199,10 @@ async function downloadLetterPdf(docData, profile) {
   });
 
   drawUniversalDocFooter(pdf, { label: 'Official Letter', pageW, marginX, profile });
-  pdf.save(`${String(docData.refNumber || 'Letter').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`);
+  await saveJsPdfWithOptionalPfx(pdf, `${String(docData.refNumber || 'Letter').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`, 'letter', {
+    reason: `Authorised Letter ${docData.refNumber || ''}`.trim(),
+    location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
+  });
 }
 
 async function downloadBdvPdf(docData, profile) {
@@ -317,7 +321,10 @@ async function downloadBdvPdf(docData, profile) {
   });
 
   drawUniversalDocFooter(pdf, { label: 'Transformer Oil BDV Test Report', pageW, marginX, showJurisdiction: false });
-  pdf.save(`${String(docData.refNumber || 'BDV-Report').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`);
+  await saveJsPdfWithOptionalPfx(pdf, `${String(docData.refNumber || 'BDV-Report').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`, 'bdv', {
+    reason: `Authorised BDV Report ${docData.refNumber || ''}`.trim(),
+    location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
+  });
 }
 
 export default function DocumentsView() {

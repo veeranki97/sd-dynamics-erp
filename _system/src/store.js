@@ -11,7 +11,7 @@ const _getCache = new Map();
 const _inFlightGets = new Map();
 let _lastCacheScope = '';
 const GET_CACHE_TTL_MS = 10000;
-const CACHEABLE_GET_RE = /^\/api\/(bills|clients|products|expenses|purchases|receipts|workorders|purchaseorders|costcenters|accounts|templates|documents|profile)(\?.*)?$/;
+const CACHEABLE_GET_RE = /^\/api\/(bills|clients|products|expenses|purchases|receipts|workorders|purchaseorders|costcenters|accounts|journals|templates|documents|profile)(\?.*)?$/;
 
 export function invalidateApiCache(prefix = '') {
   if (!prefix) {
@@ -329,6 +329,12 @@ export const saveBill = async (bill, { overwrite = false, force = false, autoSav
 };
 
 export const getAllBills = async () => {
+  // Fast slim list (~98% smaller: strips repeated embedded base64 logo/signature/stamp).
+  // Use getBillById(id) when opening a single bill for editing/printing, or getAllBillsFull() for raw media.
+  return apiFetch(`${API}/bills?slim=1`);
+};
+
+export const getAllBillsFull = async () => {
   return apiFetch(`${API}/bills`);
 };
 

@@ -10,6 +10,7 @@ import { planBulkAllocation } from '../utils/bulkPayment';
 import UnassignedBanner from './UnassignedBanner';
 import { toast } from './Toast';
 import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
+import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { useUnsavedGuard } from './UnsavedGuardModal';
 import PageHeader from './PageHeader';
@@ -480,7 +481,10 @@ export default function ReceiptVoucher() {
 
       // 6) Universal Footer
       drawUniversalDocFooter(doc, { label: title, pageW, marginX: mx, profile: prof });
-      doc.save(String(rcpNo).replace(/[/\\:*?"<>|]+/g, '-') + '.pdf');
+      await saveJsPdfWithOptionalPfx(doc, String(rcpNo).replace(/[/\\:*?"<>|]+/g, '-') + '.pdf', 'receipt', {
+        reason: `Authorised Payment Receipt ${rcpNo}`,
+        location: [prof?.city, prof?.state, 'India'].filter(Boolean).join(', '),
+      });
     } catch (e) {
       console.error(e);
       printReceipt(receipt);

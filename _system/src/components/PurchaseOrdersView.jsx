@@ -18,6 +18,7 @@ import {
 import { emptyWOItem, calcItemAmount, resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
 import { formatCurrency, getFYOptions } from '../utils';
 import { toast } from './Toast';
+import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
 import ActionMenu from './ActionMenu';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate } from '../utils/openMail';
 import { getHsnMaster, getUnitMaster } from '../utils/masterData';
@@ -149,7 +150,10 @@ async function downloadVectorPO(po, profile, clientsList) {
     const doc = await buildVectorPurchaseOrderPdf({ po: enrichedPo, profile: profile || {}, printSettings: getPrintSettings() });
     if (!doc || typeof doc.save !== 'function') throw new Error('PDF engine returned no document');
     const fileName = `${String(po.poNumber || po.id || 'PO').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
-    doc.save(fileName);
+    await saveJsPdfWithOptionalPfx(doc, fileName, 'purchaseOrder', {
+      reason: `Authorised Purchase Order ${po.poNumber || ''}`.trim(),
+      location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
+    });
   } catch (err) {
     console.error('[PO PDF]', err);
     throw err;

@@ -11,6 +11,7 @@ import { getHsnMaster, addHsnCode, getUnitMaster } from '../utils/masterData';
 import { journalFromTaxInvoice, journalApplyCustomerAdvance } from '../utils/ledger';
 import { saveJournalIfLegacy } from '../utils/glClient';
 import { getPrintSettings, savePrintSettings, buildVectorInvoicePdf } from '../utils/printSettings';
+import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
 import { sharePdfOnWhatsApp } from '../utils/whatsappPdfShare';
 import { confirmAction, promptAction } from './ConfirmModal';
 import PrintPreviewModal from './PrintPreviewModal';
@@ -4144,9 +4145,12 @@ const printInvoiceViaIframe = async () => {
       if (saveResult === false) return; // Validation / WO block cancelled save — do not download orphan PDF
       clearDraft();
 
-      // Step 3: Trigger real file download
+      // Step 3: Trigger real file download (cryptographically signed if .pfx enabled for this doc type)
       const fileName = `${String(details.invoiceNumber || typeConfig.prefix || 'invoice').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
-      pdf.save(fileName);
+      await saveJsPdfWithOptionalPfx(pdf, fileName, invoiceType, {
+        reason: `Authorised ${typeConfig?.title || 'Document'} ${details.invoiceNumber || ''}`.trim(),
+        location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
+      });
 
       // Step 4: Non-fatal post-download archival (never shows misleading "Failed to generate PDF"!)
       let pdfBlob = null;
