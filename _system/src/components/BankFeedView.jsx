@@ -565,32 +565,83 @@ export default function BankFeedView({ embedded = false } = {}) {
       )}
 
       {rows.length > 0 && (
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 12 }}>
             {[
-              { k: 'all', l: `All (${stats.total})` },
-              { k: 'suggested', l: `Smart Suggested (${stats.suggested})` },
-              { k: 'unmatched', l: `Unmatched (${stats.total - stats.matched - stats.dup})` },
-              { k: 'matched', l: `Matched (${stats.matched})` },
-              { k: 'duplicate', l: `Already Posted (${stats.dup})` },
-            ].map(t => (
-              <button key={t.k} type="button" className={`btn btn-sm ${filter === t.k ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilter(t.k)}>{t.l}</button>
-            ))}
-            {stats.highConf > 0 && (
-              <button type="button" className="btn btn-sm" disabled={busy} onClick={confirmAllHighConfidence} style={{ background: '#059669', color: '#fff', borderColor: '#059669' }}>
-                ✓ Confirm High-Conf ({stats.highConf})
+              { k: 'suggested', label: 'AUTO-MATCHED (HIGH CONF)', count: stats.highConf, sub: 'Score ≥ 75% · ready to confirm', accent: '#16a34a' },
+              { k: 'suggested', label: 'SUGGESTED MATCHES', count: stats.suggested, sub: 'Review before confirming', accent: '#d97706' },
+              { k: 'unmatched', label: 'UNMATCHED', count: Math.max(0, stats.total - stats.matched - stats.dup), sub: 'Manual assignment needed', accent: '#dc2626' },
+              { k: 'duplicate', label: 'ALREADY POSTED / DUP', count: stats.dup, sub: `${stats.matched} matched in session`, accent: '#2563eb' },
+            ].map(card => (
+              <button
+                key={card.label}
+                type="button"
+                onClick={() => setFilter(card.k)}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 13px',
+                  borderRadius: 10,
+                  cursor: 'pointer',
+                  background: 'var(--bg-card, var(--surface, #fff))',
+                  border: filter === card.k ? `1px solid ${card.accent}` : '1px solid var(--border, #e2e8f0)',
+                  borderTop: `3px solid ${card.accent}`,
+                  boxShadow: '0 1px 4px rgba(15, 23, 42, 0.04)',
+                }}
+              >
+                <div style={{ fontSize: '0.64rem', fontWeight: 700, letterSpacing: '0.04em', color: card.accent }}>{card.label}</div>
+                <div style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--text, #0f172a)', lineHeight: 1.25, margin: '2px 0' }}>{card.count}</div>
+                <div style={{ fontSize: '0.69rem', color: 'var(--text-muted, #64748b)' }}>{card.sub}</div>
               </button>
-            )}
+            ))}
           </div>
-          <input
-            type="search"
-            className="form-input"
-            placeholder="Search narration, UTR, amount…"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            style={{ maxWidth: 260, height: 32, fontSize: 12.5, padding: '4px 10px' }}
-          />
-        </div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {[
+                { k: 'all', l: `All (${stats.total})` },
+                { k: 'suggested', l: `Smart Suggested (${stats.suggested})` },
+                { k: 'unmatched', l: `Unmatched (${stats.total - stats.matched - stats.dup})` },
+                { k: 'matched', l: `Matched (${stats.matched})` },
+                { k: 'duplicate', l: `Already Posted (${stats.dup})` },
+              ].map(t => (
+                <button key={t.k} type="button" className={`btn btn-sm ${filter === t.k ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFilter(t.k)}>{t.l}</button>
+              ))}
+              {stats.highConf > 0 && (
+                <button type="button" className="btn btn-sm" disabled={busy} onClick={confirmAllHighConfidence} style={{ background: '#059669', color: '#fff', borderColor: '#059669' }}>
+                  ✓ Confirm High-Conf ({stats.highConf})
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  const esc = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+                  const lines = [['Date', 'Narration', 'UTR/Ref', 'Debit', 'Credit', 'Status', 'Top Match', 'Score'].map(esc).join(',')];
+                  annotatedRows.forEach(r => {
+                    const top = r.sug?.[0];
+                    const st = r.matched ? 'Matched' : r.isDup ? 'Already Posted' : top ? 'Suggested' : 'Unmatched';
+                    lines.push([r.date, r.narration, r.utr || r.ref || '', r.debit || 0, r.credit || 0, st, top ? top.reason : '', top ? top.score : ''].map(esc).join(','));
+                  });
+                  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(blob);
+                  a.download = `Bank-Reconciliation-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                }}
+              >
+                Export CSV
+              </button>
+            </div>
+            <input
+              type="search"
+              className="form-input"
+              placeholder="Search narration, UTR, amount…"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              style={{ maxWidth: 260, height: 32, fontSize: 12.5, padding: '4px 10px' }}
+            />
+          </div>
+        </>
       )}
 
       <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>

@@ -77,8 +77,16 @@ export default function PfxCertificateCard() {
         headers: authHeaders(),
         body: JSON.stringify({ pfxBase64, filename: selectedFile.name, password, savePassword }),
       });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.ok) throw new Error(j.error || 'Could not validate .pfx certificate');
+      const rawText = await r.text();
+      let j = {};
+      try { j = rawText ? JSON.parse(rawText) : {}; } catch { j = {}; }
+      if (!r.ok || !j.ok) {
+        const hint = j.error
+          || (r.status === 404
+            ? 'HTTP 404 — stale server is running. Stop & restart SD Dynamics completely.'
+            : `HTTP ${r.status} — ${rawText.slice(0, 120) || 'Could not validate .pfx certificate'}`);
+        throw new Error(hint);
+      }
       invalidatePfxStatusCache();
       setStatus(j);
       setPassword('');

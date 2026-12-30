@@ -110,6 +110,7 @@ export async function saveJsPdfWithOptionalPfx(doc, filename, docType, opts = {}
         reason: opts.reason || `Digitally authorised ${targetKey}`,
         location: opts.location || 'India',
         contactInfo: opts.contactInfo || '',
+        sigRect: doc?.__sdPfxSigRect || null,
       }),
     });
     const j = await r.json().catch(() => ({}));

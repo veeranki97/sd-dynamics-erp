@@ -77,8 +77,25 @@ export async function signPdfBufferWithPfx(pdfBuf, pfxBuf, password = '', opts =
   const meta = inspectPfxBuffer(pfxBuf, password);
 
   const pdfDoc = await PDFDocument.load(pdfBuf, { ignoreEncryption: true });
+  const pages = pdfDoc.getPages();
+  const rectInfo = opts.sigRect && typeof opts.sigRect === 'object' ? opts.sigRect : null;
+  let targetPage = undefined;
+  let widgetRect = undefined;
+  if (rectInfo && pages.length > 0 && Number(rectInfo.w) > 0 && Number(rectInfo.h) > 0) {
+    const pIdx = Math.min(pages.length - 1, Math.max(0, (Number(rectInfo.page) || pages.length) - 1));
+    targetPage = pages[pIdx];
+    const { width: pdfW, height: pdfH } = targetPage.getSize();
+    const scaleX = Number(rectInfo.pageW) > 0 ? (pdfW / Number(rectInfo.pageW)) : (72 / 25.4);
+    const scaleY = Number(rectInfo.pageH) > 0 ? (pdfH / Number(rectInfo.pageH)) : (72 / 25.4);
+    const x1 = Math.max(0, Math.round(Number(rectInfo.x) * scaleX));
+    const x2 = Math.min(Math.round(pdfW), Math.round((Number(rectInfo.x) + Number(rectInfo.w)) * scaleX));
+    const y2 = Math.min(Math.round(pdfH), Math.round(pdfH - Number(rectInfo.y) * scaleY));
+    const y1 = Math.max(0, Math.round(pdfH - (Number(rectInfo.y) + Number(rectInfo.h)) * scaleY));
+    if (x2 > x1 && y2 > y1) widgetRect = [x1, y1, x2, y2];
+  }
   pdflibAddPlaceholder({
-    pdfDoc,
+    ...(targetPage ? { pdfPage: targetPage } : { pdfDoc }),
+    ...(widgetRect ? { widgetRect } : {}),
     reason: String(opts.reason || 'Digitally authorised document').slice(0, 120),
     contactInfo: String(opts.contactInfo || '').slice(0, 120),
     name: String(opts.name || meta.subjectCN || 'Authorised Signatory').slice(0, 120),

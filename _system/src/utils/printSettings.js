@@ -1057,6 +1057,14 @@ export async function buildVectorInvoicePdf({
     doc.setDrawColor(17, 24, 39);
     doc.setLineWidth(0.28);
     doc.rect(cardX, cardY, cardW, cardH, 'FD');
+    try {
+      doc.__sdPfxSigRect = {
+        page: doc.internal.getNumberOfPages(),
+        x: cardX, y: cardY, w: cardW, h: cardH,
+        pageW: doc.internal.pageSize.getWidth(),
+        pageH: doc.internal.pageSize.getHeight(),
+      };
+    } catch { /* ignore */ }
 
     // Minimal monochrome checkmark icon
     const cCx = cardX + 3.8;
@@ -2949,6 +2957,14 @@ export function drawUniversalSignatureBox(doc, {
   doc.setDrawColor(17, 24, 39);
   doc.setLineWidth(0.28);
   doc.rect(cardX, cardY, cardW, cardH, 'FD');
+  try {
+    doc.__sdPfxSigRect = {
+      page: doc.internal.getNumberOfPages(),
+      x: cardX, y: cardY, w: cardW, h: cardH,
+      pageW: doc.internal.pageSize.getWidth(),
+      pageH: doc.internal.pageSize.getHeight(),
+    };
+  } catch { /* ignore */ }
 
   const cCx = cardX + 3.6;
   const cCy = cardY + 3.6;
@@ -3012,7 +3028,12 @@ export function drawUniversalDocHeader(doc, {
   const usableW = pageW - marginX * 2;
   let y = 11;
   const hasLogo = !!(profile?.logo && String(profile.logo).startsWith('data:image/'));
-  const addrLine = [profile?.address, [profile?.city, profile?.state, profile?.pin].filter(Boolean).join(' - ')].filter(Boolean).join(', ');
+  const addrLine = [profile?.address, [profile?.city, profile?.state, profile?.pin].filter(Boolean).join(' - ')]
+    .map(s => String(s || '').replace(/^[,\s]+|[,\s]+$/g, ''))
+    .filter(Boolean)
+    .join(', ')
+    .replace(/,\s*,+/g, ', ')
+    .replace(/\s{2,}/g, ' ');
   const taxBits = [
     profile?.gstin ? `GSTIN: ${profile.gstin}` : '',
     profile?.pan ? `PAN: ${profile.pan}` : '',

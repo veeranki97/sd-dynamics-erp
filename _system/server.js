@@ -4403,6 +4403,7 @@ app.post('/api/pdf/sign-pfx', async (req, res) => {
       reason: req.body?.reason,
       location: req.body?.location,
       contactInfo: req.body?.contactInfo,
+      sigRect: req.body?.sigRect || null,
     });
     res.json({
       ok: true,
