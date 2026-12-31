@@ -17,10 +17,14 @@ export function registerMailRoutes(app, ctx) {
     const plain = revealSecret(s.pass);
     // Transparent migration: upgrade legacy plaintext SMTP password to DPAPI on Windows
     if (plain && !isProtectedSecret(s.pass) && process.platform === 'win32') {
-      const protectedVal = protectSecret(plain);
-      if (isProtectedSecret(protectedVal)) {
-        meta.smtp = { ...s, pass: protectedVal, passEncrypted: true };
-        try { writeJSON(META_PATH, meta); } catch { /* non-fatal */ }
+      try {
+        const protectedVal = protectSecret(plain);
+        if (isProtectedSecret(protectedVal)) {
+          meta.smtp = { ...s, pass: protectedVal, passEncrypted: true };
+          writeJSON(META_PATH, meta);
+        }
+      } catch (migErr) {
+        console.warn('[mailRoutes] SMTP DPAPI migration skipped (existing secret preserved):', migErr?.message || migErr);
       }
     }
     return plain;

@@ -1630,10 +1630,11 @@ const openPaymentModal = (bill) => {
         filename = `invoices-${ok}-${new Date().toISOString().split('T')[0]}.pdf`;
       }
       const firstDocType = sel[0]?.invoiceType || sel[0]?.data?.invoiceType || 'invoice';
-      await saveJsPdfWithOptionalPfx(doc, filename, firstDocType, {
+      const signedRes = await saveJsPdfWithOptionalPfx(doc, filename, firstDocType, {
         reason: `Authorised ${sel.length === 1 ? (sel[0]?.invoiceNumber || 'Document') : `${ok} Documents`}`,
         location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
       });
+      if (signedRes?.blocked) return;
       toast(`Exported ${ok} of ${sel.length} invoices`, 'success');
     } catch (e) {
       toast('Bulk PDF export failed — see console', 'error');

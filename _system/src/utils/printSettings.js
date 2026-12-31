@@ -1150,6 +1150,7 @@ export async function buildVectorInvoicePdf({
       cardY + 4.5,
       { bold: true, size: 5.9, color: hasPfx ? [4, 120, 87] : INK }
     );
+    if (hasPfx) doc.__sdVisualSigned = true;
     doc.setDrawColor(203, 213, 225);
     doc.setLineWidth(0.20);
     doc.line(cardX + 2.0, cardY + 6.0, cardX + cardW - 2.0, cardY + 6.0);
@@ -3080,6 +3081,7 @@ export function drawUniversalSignatureBox(doc, {
   if (hasPfx) doc.setTextColor(4, 120, 87);
   else doc.setTextColor(17, 24, 39);
   doc.text(hasPfx ? 'DIGITALLY SIGNED' : 'ELECTRONICALLY AUTHORISED', cardX + 6.4, cardY + 4.4);
+  if (hasPfx) doc.__sdVisualSigned = true;
   doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.2);
   doc.line(cardX + 2.0, cardY + 5.8, cardX + cardW - 2.0, cardY + 5.8);
 

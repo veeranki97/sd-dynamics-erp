@@ -1,6 +1,8 @@
+/* global process, Buffer */
 // Local secret protection helper using Windows DPAPI (CurrentUser scope).
 // Secrets are passed via stdin to PowerShell so plaintext never appears on
 // the process command line or in logs.
+// Fail-closed on Windows: NEVER writes or returns plaintext if DPAPI fails.
 import { spawnSync } from 'child_process';
 
 const DPAPI_PREFIX = 'dpapi:v1:';
@@ -45,29 +47,43 @@ function runDpapi(mode, inputB64) {
 }
 
 /**
- * Encrypt a plaintext secret with Windows DPAPI (CurrentUser).
- * Idempotent: returns already-protected values unchanged.
- * Falls back to plaintext on non-Windows hosts or if DPAPI is unavailable.
+ * Internal dependency-injectable protect helper for unit testing.
+ * Windows production MUST fail closed: throws if DPAPI protection fails.
+ * Non-Windows development/CI environments remain explicitly separated.
  */
-export function protectSecret(plain) {
+export function _protectSecretWithRunner(plain, { platform = process.platform, runDpapiFn = runDpapi } = {}) {
   const s = plain == null ? '' : String(plain);
   if (!s) return '';
   if (isProtectedSecret(s)) return s;
-  if (process.platform !== 'win32') return s;
-  try {
-    const b64 = Buffer.from(s, 'utf8').toString('base64');
-    const enc = runDpapi('protect', b64);
-    if (enc) return DPAPI_PREFIX + enc;
-    console.warn('[secretStore] DPAPI protect failed — keeping value unprotected');
-    return s;
-  } catch (e) {
-    console.warn('[secretStore] DPAPI protect error:', e?.message || e);
+  if (platform !== 'win32') {
+    // Non-Windows host: DPAPI is unavailable; return plaintext only outside win32.
     return s;
   }
+  const b64 = Buffer.from(s, 'utf8').toString('base64');
+  let enc;
+  try {
+    enc = runDpapiFn('protect', b64);
+  } catch (e) {
+    throw new Error('Windows DPAPI encryption failed — secret was NOT saved. (' + (e?.message || 'DPAPI error') + ')');
+  }
+  if (!enc || typeof enc !== 'string' || !enc.trim()) {
+    throw new Error('Windows DPAPI encryption unavailable — secret was NOT saved in plaintext.');
+  }
+  return DPAPI_PREFIX + enc.trim();
 }
 
 /**
- * Decrypt a DPAPI-protected secret, or return legacy plaintext as-is.
+ * Encrypt a plaintext secret with Windows DPAPI (CurrentUser).
+ * Idempotent: returns already-protected values unchanged.
+ * Fails closed on Windows — throws instead of persisting plaintext.
+ */
+export function protectSecret(plain) {
+  return _protectSecretWithRunner(plain);
+}
+
+/**
+ * Decrypt a DPAPI-protected secret, or return legacy plaintext as-is
+ * (for transparent migration compatibility).
  */
 export function revealSecret(stored) {
   const s = stored == null ? '' : String(stored);
@@ -75,11 +91,11 @@ export function revealSecret(stored) {
   if (!isProtectedSecret(s)) return s;
   const payload = s.slice(DPAPI_PREFIX.length);
   if (process.platform !== 'win32') {
-    throw new Error('DPAPI-encrypted SMTP password can only be decrypted on the Windows PC/user account that saved it.');
+    throw new Error('DPAPI-encrypted secret can only be decrypted on the Windows PC/user account that saved it.');
   }
   const decB64 = runDpapi('unprotect', payload);
   if (!decB64) {
-    throw new Error('Could not decrypt stored SMTP password (saved under a different Windows user or corrupted). Re-enter it in Settings → Mail & templates.');
+    throw new Error('Could not decrypt stored secret (saved under a different Windows user or corrupted). Re-enter it in Settings.');
   }
   return Buffer.from(decB64, 'base64').toString('utf8');
 }

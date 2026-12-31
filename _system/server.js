@@ -425,7 +425,7 @@ function clearMetaCache() { _metaMemCache = null; _metaMemCacheTs = 0; }
 
 // Helper: read a single JSON file
 function readJSON(filePath, fallback = null) {
-  const isMeta = filePath === META_PATH;
+  const isMeta = path.basename(String(filePath || '')).toLowerCase() === 'meta.json';
   if (isMeta && _metaMemCache && (Date.now() - _metaMemCacheTs) < META_CACHE_TTL_MS) {
     return _metaMemCache;
   }
@@ -456,7 +456,7 @@ function readJSON(filePath, fallback = null) {
 // truncated meta.json that resets the invoice counter.
 function writeJSON(filePath, data) {
   // SQLite primary write when path is data/<collection>/<id>.json (incl. hrm/*, meta, master-data)
-  if (filePath === META_PATH) clearMetaCache();
+  if (path.basename(String(filePath || '')).toLowerCase() === 'meta.json') clearMetaCache();
   try {
     if (isSqliteReady() && data && typeof data === 'object') {
       const key = pathToCollectionId(filePath, DATA_DIR);
@@ -896,21 +896,52 @@ app.get('/api/bills/:id', (req, res) => {
 });
 
 
+function readLockedMonthsStrict(metaFilePath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(metaFilePath, 'utf8');
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return []; // fresh install before meta.json exists
+    throw new Error('Could not read period-lock metadata: ' + (e?.message || 'IO error'));
+  }
+  let meta;
+  try {
+    meta = raw.trim() ? JSON.parse(raw) : {};
+  } catch (e) {
+    throw new Error('Period-lock metadata (meta.json) is corrupted: ' + (e?.message || 'invalid JSON'));
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    throw new Error('Period-lock metadata (meta.json) has invalid format.');
+  }
+  if (meta.lockedMonths == null) return [];
+  if (!Array.isArray(meta.lockedMonths)) {
+    throw new Error('Period-lock metadata (lockedMonths) is not an array.');
+  }
+  return meta.lockedMonths;
+}
+
 function assertPeriodNotLocked(dateStr, res) {
+  let locked;
   try {
     const metaPath = path.join(DATA_DIR, 'meta.json');
-    const meta = readJSON(metaPath, {}) || {};
-    const locked = meta.lockedMonths || [];
-    const d = String(dateStr || '').slice(0, 7);
-    if (d && Array.isArray(locked) && locked.includes(d)) {
-      res.status(403).json({
-        error: `Period ${d} is locked (GSTR filed / period close).`,
-        code: 'period-locked',
-        month: d,
-      });
-      return false;
-    }
-  } catch (e) { console.warn('[period-lock]', e.message); }
+    locked = readLockedMonthsStrict(metaPath);
+  } catch (e) {
+    console.warn('[period-lock] fail-closed:', e.message);
+    res.status(503).json({
+      error: 'Period-lock status could not be verified. Write blocked for accounting safety. Restore or check data/meta.json.',
+      code: 'period-lock-unavailable',
+    });
+    return false;
+  }
+  const d = String(dateStr || '').slice(0, 7);
+  if (d && locked.includes(d)) {
+    res.status(403).json({
+      error: `Period ${d} is locked (GSTR filed / period close).`,
+      code: 'period-locked',
+      month: d,
+    });
+    return false;
+  }
   return true;
 }
 
@@ -1236,17 +1267,25 @@ app.post('/api/bills', (req, res) => {
       }
     }
   }
-  // Period lock: block if NEW or EXISTING invoice date falls in a locked month
+  // Period lock: fail-closed check if NEW or EXISTING invoice date falls in a locked month
+  let lockedBillMonths;
   try {
-    const meta = readJSON(META_PATH, {}) || {};
-    const locked = meta.lockedMonths || [];
+    lockedBillMonths = readLockedMonthsStrict(META_PATH);
+  } catch (e) {
+    console.warn('[period-lock] fail-closed (bill save):', e.message);
+    return res.status(503).json({
+      error: 'Period-lock status could not be verified. Bill save blocked for accounting safety. Restore or check data/meta.json.',
+      code: 'period-lock-unavailable',
+    });
+  }
+  {
     const months = [];
     const dNew = String(bill.invoiceDate || bill.date || bill.data?.details?.invoiceDate || '').slice(0, 7);
     const dOld = String(beforeBill?.invoiceDate || beforeBill?.date || beforeBill?.data?.details?.invoiceDate || '').slice(0, 7);
     if (dNew) months.push(dNew);
     if (dOld && dOld !== dNew) months.push(dOld);
     for (const d of months) {
-      if (d && Array.isArray(locked) && locked.includes(d)) {
+      if (d && lockedBillMonths.includes(d)) {
         return res.status(403).json({
           error: `Period ${d} is locked (GSTR filed / period close). Admin unlock required.`,
           code: 'period-locked',
@@ -1254,7 +1293,7 @@ app.post('/api/bills', (req, res) => {
         });
       }
     }
-  } catch (e) { console.warn('[period-lock]', e.message); }
+  }
   /* period-lock-both-dates */
 
 
@@ -1287,12 +1326,16 @@ app.post('/api/bills', (req, res) => {
         || ['paid', 'partial'].includes(String(beforeBill.status || '').toLowerCase());
       let periodLocked = false;
       try {
-        const metaPath = path.join(DATA_DIR, 'meta.json');
-        const meta = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, 'utf8') || '{}') : {};
-        const locked = meta.lockedMonths || [];
+        const locked = readLockedMonthsStrict(path.join(DATA_DIR, 'meta.json'));
         const d = String(beforeBill.invoiceDate || beforeBill.date || beforeBill.data?.details?.invoiceDate || '').slice(0, 7);
-        if (d && Array.isArray(locked) && locked.includes(d)) periodLocked = true;
-      } catch (_) {}
+        if (d && locked.includes(d)) periodLocked = true;
+      } catch (plErr) {
+        console.warn('[period-lock] fail-closed (bill edit):', plErr.message);
+        return res.status(503).json({
+          error: 'Period-lock status could not be verified. Edit blocked for accounting safety.',
+          code: 'period-lock-unavailable',
+        });
+      }
       if (isPaid || periodLocked) {
         return res.status(403).json({
           error: isPaid
@@ -4416,10 +4459,17 @@ app.post('/api/pdf/pfx-upload', (req, res) => {
     const pfxBuf = Buffer.from(pfxBase64, 'base64');
     const info = inspectPfxBuffer(pfxBuf, password);
 
+    // Encrypt BOTH certificate and password BEFORE touching disk so any DPAPI failure
+    // preserves the previously stored credential completely untouched.
+    const encryptedPfx = protectSecret(pfxBuf.toString('base64'));
+    const encryptedPass = savePassword ? protectSecret(password) : '';
+
     const secretsDir = path.join(DATA_DIR, 'secrets');
     fs.mkdirSync(secretsDir, { recursive: true });
-    const encryptedPfx = protectSecret(pfxBuf.toString('base64'));
-    fs.writeFileSync(pfxSecretFilePath(), encryptedPfx, 'utf8');
+    const targetPfxPath = pfxSecretFilePath();
+    const tmpPfxPath = targetPfxPath + '.tmp';
+    fs.writeFileSync(tmpPfxPath, encryptedPfx, 'utf8');
+    fs.renameSync(tmpPfxPath, targetPfxPath);
 
     const meta = readJSON(META_PATH, {}) || {};
     const prevTargets = meta.pdfSigning?.targets || {};
@@ -4438,7 +4488,7 @@ app.post('/api/pdf/pfx-upload', (req, res) => {
       serialNumber: info.serialNumber,
       validFrom: info.validFrom,
       validTo: info.validTo,
-      passEncrypted: savePassword ? protectSecret(password) : '',
+      passEncrypted: encryptedPass,
       targets: { ...DEFAULT_PFX_TARGETS, ...prevTargets },
       updatedAt: new Date().toISOString(),
     };

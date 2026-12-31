@@ -4175,6 +4175,9 @@ const printInvoiceViaIframe = async () => {
         reason: `Digitally signed ${typeConfig?.title || 'Document'} ${details.invoiceNumber || ''}`.trim(),
         location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
       });
+      if (signedRes?.blocked) {
+        return; // Fail closed: never archive/upload an unsigned PDF after a signing failure
+      }
 
       // Step 4: Non-fatal post-download archival (archive & upload the signed bytes when .pfx applied)
       let pdfBlob = signedRes?.signedBlob || null;

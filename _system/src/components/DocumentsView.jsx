@@ -328,6 +328,7 @@ async function downloadBdvPdf(docData, profile) {
       pdf.line(x0 + 1.3, sigTop + 35.25, x0 + 2.05, sigTop + 34.3);
       pdf.setFont('helvetica', 'bold'); pdf.setFontSize(5.7); pdf.setTextColor(4, 120, 87);
       pdf.text(`DIGITALLY SIGNED: ${bdvPfxInfo.subjectCN}`, x0 + 3.6, sigTop + 35.6);
+      pdf.__sdVisualSigned = true;
       pdf.__sdPfxSigRect = {
         page: pdf.internal.getNumberOfPages(),
         x: marginX, y: sigTop, w: cw3, h: boxH,
