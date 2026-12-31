@@ -25,6 +25,7 @@ import { runWorkflowRules } from './WorkflowRulesView';
 import { billsToSdCsv, downloadSdExport } from '../utils/sdExport';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { buildVectorInvoicePdf, getPrintSettings } from '../utils/printSettings';
+import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
 import ShareDocumentModal from './ShareDocumentModal';
 
 // v1.10.13 — `bg` values switched from opaque tints (#fffbeb / #f5f3ff /
@@ -1625,7 +1626,11 @@ const openPaymentModal = (bill) => {
       } else {
         filename = `invoices-${ok}-${new Date().toISOString().split('T')[0]}.pdf`;
       }
-      doc.save(filename);
+      const firstDocType = sel[0]?.invoiceType || sel[0]?.data?.invoiceType || 'invoice';
+      await saveJsPdfWithOptionalPfx(doc, filename, firstDocType, {
+        reason: `Authorised ${sel.length === 1 ? (sel[0]?.invoiceNumber || 'Document') : `${ok} Documents`}`,
+        location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
+      });
       toast(`Exported ${ok} of ${sel.length} invoices`, 'success');
     } catch (e) {
       toast('Bulk PDF export failed — see console', 'error');

@@ -417,19 +417,36 @@ function readAllFromDir(dir, { includeDeleted = false } = {}) {
   return out;
 }
 
+// Fast in-memory cache for meta.json (read 3-4× per API request for PIN/session checks)
+let _metaMemCache = null;
+let _metaMemCacheTs = 0;
+const META_CACHE_TTL_MS = 10000;
+function clearMetaCache() { _metaMemCache = null; _metaMemCacheTs = 0; }
+
 // Helper: read a single JSON file
 function readJSON(filePath, fallback = null) {
+  const isMeta = filePath === META_PATH;
+  if (isMeta && _metaMemCache && (Date.now() - _metaMemCacheTs) < META_CACHE_TTL_MS) {
+    return _metaMemCache;
+  }
   try {
     if (isSqliteReady()) {
       const key = pathToCollectionId(filePath, DATA_DIR);
       if (key) {
         const obj = sqliteGet(key.collection, key.id);
-        if (obj !== undefined && obj !== null) return obj;
+        if (obj !== undefined && obj !== null) {
+          if (isMeta) { _metaMemCache = obj; _metaMemCacheTs = Date.now(); }
+          return obj;
+        }
       }
     }
   } catch { /* fall through to file */ }
   try {
-    if (fs.existsSync(filePath)) return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      if (isMeta) { _metaMemCache = parsed; _metaMemCacheTs = Date.now(); }
+      return parsed;
+    }
   } catch { /* ignore */ }
   return fallback;
 }
@@ -439,6 +456,7 @@ function readJSON(filePath, fallback = null) {
 // truncated meta.json that resets the invoice counter.
 function writeJSON(filePath, data) {
   // SQLite primary write when path is data/<collection>/<id>.json (incl. hrm/*, meta, master-data)
+  if (filePath === META_PATH) clearMetaCache();
   try {
     if (isSqliteReady() && data && typeof data === 'object') {
       const key = pathToCollectionId(filePath, DATA_DIR);
@@ -4280,6 +4298,9 @@ const DEFAULT_PFX_TARGETS = {
   bdv: true,
 };
 const pfxSecretFilePath = () => path.join(DATA_DIR, 'secrets', 'signing-cert.pfx.enc');
+// Cache decrypted .pfx + password in memory after first use (avoids 2× slow PowerShell DPAPI spawns per PDF)
+let _pfxMemCache = null; // { pfxBuf, password }
+function clearPfxMemCache() { _pfxMemCache = null; }
 
 function buildPfxStatusPayload(meta) {
   const cfg = (meta && meta.pdfSigning && typeof meta.pdfSigning === 'object') ? meta.pdfSigning : {};
@@ -4342,6 +4363,7 @@ app.post('/api/pdf/pfx-upload', (req, res) => {
       updatedAt: new Date().toISOString(),
     };
     writeJSON(META_PATH, meta);
+    _pfxMemCache = { pfxBuf, password };
     res.json(buildPfxStatusPayload(meta));
   } catch (e) {
     res.status(400).json({ ok: false, error: e?.message || String(e) });
@@ -4373,6 +4395,7 @@ app.delete('/api/pdf/pfx', (req, res) => {
     if (fs.existsSync(p)) fs.unlinkSync(p);
     const meta = readJSON(META_PATH, {}) || {};
     delete meta.pdfSigning;
+    clearPfxMemCache();
     writeJSON(META_PATH, meta);
     res.json(buildPfxStatusPayload(meta));
   } catch (e) {
@@ -4389,13 +4412,21 @@ app.post('/api/pdf/sign-pfx', async (req, res) => {
     if (!fs.existsSync(pfxSecretFilePath()) || !cfg.enabled || !targets[docType]) {
       return res.json({ ok: true, skipped: true, signedBase64: req.body?.pdfBase64 || '' });
     }
-    const rawEnc = fs.readFileSync(pfxSecretFilePath(), 'utf8');
-    const pfxBuf = Buffer.from(revealSecret(rawEnc), 'base64');
-    const password = req.body?.password != null && req.body.password !== ''
-      ? String(req.body.password)
-      : (cfg.passEncrypted ? revealSecret(cfg.passEncrypted) : '');
-    if (!cfg.passEncrypted && !req.body?.password) {
-      return res.status(400).json({ ok: false, error: 'Certificate password not saved — re-upload .pfx in Settings → Security' });
+    let pfxBuf, password;
+    const suppliedPw = req.body?.password != null && req.body.password !== '' ? String(req.body.password) : null;
+    if (!suppliedPw && _pfxMemCache?.pfxBuf) {
+      pfxBuf = _pfxMemCache.pfxBuf;
+      password = _pfxMemCache.password;
+    } else {
+      const rawEnc = fs.readFileSync(pfxSecretFilePath(), 'utf8');
+      pfxBuf = Buffer.from(revealSecret(rawEnc), 'base64');
+      password = suppliedPw != null
+        ? suppliedPw
+        : (cfg.passEncrypted ? revealSecret(cfg.passEncrypted) : '');
+      if (!cfg.passEncrypted && suppliedPw == null) {
+        return res.status(400).json({ ok: false, error: 'Certificate password not saved — re-upload .pfx in Settings → Security' });
+      }
+      if (!suppliedPw) _pfxMemCache = { pfxBuf, password };
     }
     const pdfBase64 = String(req.body?.pdfBase64 || '').trim();
     if (!pdfBase64) return res.status(400).json({ ok: false, error: 'Missing PDF data' });

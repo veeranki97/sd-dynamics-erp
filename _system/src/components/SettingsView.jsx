@@ -713,13 +713,34 @@ export default function SettingsView({ onSaved }) {
       canvas.width = width; canvas.height = height;
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingQuality = 'high';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, width, height);
+      const isInkField = field === 'signature' || field === 'stamp';
+      if (!isInkField) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+      }
       ctx.drawImage(img, 0, 0, width, height);
-      const preservesAlpha = /png|webp|svg/i.test(file.type) && field !== 'logo';
-      const dataUrl = canvas.toDataURL(preservesAlpha ? 'image/png' : 'image/jpeg', 0.92);
+      if (isInkField) {
+        // Make white/near-white scan backgrounds genuinely transparent so ink strokes
+        // sit directly over round seals and tinted headers with no white box.
+        try {
+          const idata = ctx.getImageData(0, 0, width, height);
+          const d = idata.data;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] === 0) continue;
+            const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+            if (lum >= 232) {
+              d[i + 3] = 0;
+            } else if (lum > 195) {
+              d[i + 3] = Math.round(d[i + 3] * ((232 - lum) / 37));
+            }
+          }
+          ctx.putImageData(idata, 0, 0);
+        } catch { /* keep original if canvas tainted */ }
+      }
+      const dataUrl = canvas.toDataURL(isInkField || /png|webp|svg/i.test(file.type) ? 'image/png' : 'image/jpeg', 0.92);
       setProfile(prev => ({ ...prev, [field]: dataUrl }));
-      toast(`${field === 'logo' ? 'Logo' : 'Signature'} uploaded — click Save Profile to keep it.`, 'success', 4000);
+      const label = field === 'logo' ? 'Logo' : field === 'stamp' ? 'Round seal' : 'Signature';
+      toast(`${label} uploaded (transparent ink ready) — click Save Profile to keep it.`, 'success', 4000);
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);

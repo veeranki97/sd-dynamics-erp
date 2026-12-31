@@ -513,6 +513,55 @@ function formatStampIst() {
   return `${map.day}-${map.month}-${map.year} ${map.hour}:${map.minute}:${map.second} IST`;
 }
 
+const _inkPngCache = new Map();
+/**
+ * Convert an existing white-background signature or round seal into a crisp
+ * transparent PNG (cached per image) so blue ink never cuts a white box through
+ * seals or borders — works even for already-saved images without re-uploading.
+ */
+async function ensureTransparentInkPng(dataUrl) {
+  if (!dataUrl || !String(dataUrl).startsWith('data:image/') || typeof document === 'undefined') return dataUrl;
+  const key = `${dataUrl.length}:${dataUrl.slice(-48)}`;
+  if (_inkPngCache.has(key)) return _inkPngCache.get(key);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = dataUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return dataUrl;
+    const MAX = 900;
+    const scale = Math.max(w, h) > MAX ? MAX / Math.max(w, h) : 1;
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, cw, ch);
+    const idata = ctx.getImageData(0, 0, cw, ch);
+    const d = idata.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      if (lum >= 232) {
+        d[i + 3] = 0;
+      } else if (lum > 195) {
+        d[i + 3] = Math.round(d[i + 3] * ((232 - lum) / 37));
+      }
+    }
+    ctx.putImageData(idata, 0, 0);
+    const out = canvas.toDataURL('image/png');
+    _inkPngCache.set(key, out);
+    return out;
+  } catch {
+    return dataUrl;
+  }
+}
+
 export async function buildVectorInvoicePdf({
   profile = {},
   client = {},
@@ -598,6 +647,18 @@ export async function buildVectorInvoicePdf({
   const showUpiId = ps?.showUpiId !== false;
   const showUpiAmount = ps?.showUpiAmount !== false;
   const showSignature = opt('showSignature', true);
+  // Automatically make white-background signature & round seal transparent PNGs for crisp PDF layering
+  const _rawSig = profile?.signature || ps?.signatureImage || '';
+  const _rawStamp = profile?.stamp || profile?.companyStamp || ps?.stampImage || '';
+  const _cleanSig = _rawSig ? await ensureTransparentInkPng(_rawSig) : '';
+  const _cleanStamp = _rawStamp ? await ensureTransparentInkPng(_rawStamp) : '';
+  if (_cleanSig || _cleanStamp) {
+    profile = {
+      ...profile,
+      ...(_cleanSig ? { signature: _cleanSig } : {}),
+      ...(_cleanStamp ? { stamp: _cleanStamp } : {}),
+    };
+  }
   const showSignatoryText = opt('showSignatoryText', true);
   const showTerms = opt('showTerms', true);
   const showNotes = opt('showNotes', true);
@@ -1019,15 +1080,15 @@ export async function buildVectorInvoicePdf({
     }
     if (stampImg && String(stampImg).startsWith('data:image/')) {
       try {
-        const sMax = Math.min(22, Math.max(15, (Number(profile?.stampHeight) || 58) * 0.30));
+        // Place round seal subtly behind the signature/company name (like stamped first, signed across)
+        const sMax = Math.min(25, Math.max(19, (Number(profile?.stampHeight) || 58) * 0.36));
         const sFit = fitImageBox(stampImg, sMax, sMax);
-        const sigW = sigFit ? sigFit.w + 4 : 0;
-        const sX = isRight ? (ax - sigW - sFit.w) : (ax + sigW);
-        const sY = cy + Math.max(0, (sigBoxH - sFit.h) * 0.5);
+        const sX = isRight ? (ax - 30 - sFit.w * 0.5 + 14) : (ax + 12);
+        const sY = cy - 1.5;
         const canGs = typeof doc.saveGraphicsState === 'function' && typeof doc.GState === 'function';
         if (canGs) {
           doc.saveGraphicsState();
-          doc.setGState(new doc.GState({ opacity: 0.85 }));
+          doc.setGState(new doc.GState({ opacity: 0.30 }));
           doc.addImage(stampImg, sFit.fmt, sX, sY, sFit.w, sFit.h, undefined, 'FAST', 4);
           doc.restoreGraphicsState();
         } else {
@@ -2916,15 +2977,15 @@ export function drawUniversalSignatureBox(doc, {
     const stampSrc = resolveStampImage(profile, cfg);
     if (stampSrc) {
       try {
-        const sMax = Math.min(22, Math.max(15, (Number(profile?.stampHeight) || 58) * 0.30));
+        // Place round seal subtly behind the signature/company name (stamped first, signed across)
+        const sMax = Math.min(25, Math.max(19, (Number(profile?.stampHeight) || 58) * 0.36));
         const fit = fitPdfImage(doc, stampSrc, sMax, sMax);
-        const sigW = sigFit ? sigFit.w + 4 : 0;
-        const sx = Math.max(stampLeftMinX, rightX - sigW - fit.w);
-        const sy = cy + Math.max(0, (sigBoxH - fit.h) * 0.5);
+        const sx = Math.max(stampLeftMinX, rightX - 30 - fit.w * 0.5 + 14);
+        const sy = cy - 1.5;
         const canGs = typeof doc.saveGraphicsState === 'function' && typeof doc.GState === 'function';
         if (canGs) {
           doc.saveGraphicsState();
-          doc.setGState(new doc.GState({ opacity: 0.85 }));
+          doc.setGState(new doc.GState({ opacity: 0.30 }));
           doc.addImage(stampSrc, fit.fmt, sx, sy, fit.w, fit.h, undefined, 'FAST', 4);
           doc.restoreGraphicsState();
         } else {
