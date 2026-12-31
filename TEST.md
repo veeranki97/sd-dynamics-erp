@@ -15,6 +15,7 @@ Both must exit with code `0`.
 
 ### 1. Install, startup & PIN lock
 - [ ] Windows `.exe` installs cleanly to `%LOCALAPPDATA%\Programs\SD Dynamics`.
+- [ ] `SD-Dynamics.exe` opens in the **native WebView2 desktop window** (no browser address bar/tabs), with single-instance focus on relaunch and `Open in browser` fallback in tray menu.
 - [ ] Startup shows the SD splash gate while checking PIN status (Dashboard never flashes before PIN screen).
 - [ ] Control Panel shows matching **App version**, **Node version**, **Port**, and **Data folder size**.
 - [ ] **Restart Server** shows `"Starting again…"` overlay and auto-reloads cleanly.
@@ -43,7 +44,18 @@ Both must exit with code `0`.
 - [ ] HRMS Attendance grid cycles statuses on double-click and toggles whole day column on header click.
 - [ ] CLRA Labour Registers export **both Excel and Signed PDF** using the selected site's statutory header.
 
-### 6. Backups & offline update
+### 6. Backups, `.pfx` signing & offline update
+- [ ] Upload a test `.pfx` under **Settings → Security**: Invoices, Quotations, PO, Receipts, Letters & BDV show green **`DIGITALLY SIGNED`** badge with clickable PKCS#7 widget and smart company location.
+- [ ] **System Health → Check My Books** runs cleanly with zero unexpected errors.
+- [ ] **GSTR-3B JSON/CSV** export displays parity check / warns on `> ₹1` variance and excludes cancelled docs from active invoice KPI count.
 - [ ] **Move to another PC** creates an unlocked ZIP without SQLite file-lock errors.
 - [ ] **Encrypted Export (`.sdbak.enc`)** exports and verifies cleanly.
 - [ ] **Update from File (ZIP)** takes a safety backup and never overwrites `data/`.
+
+## 5-Minute Tester Mission
+If you are trying SD Dynamics for the first time, test these 5 flows on sample data and [report any bug with screenshots](https://github.com/veeranki97/sd-dynamics-erp/issues/new?template=bug_report.md):
+1. Create a Quotation (`R0`) → edit qty/rate → verify `R1` → download vector PDF.
+2. Convert Quotation → Tax Invoice → verify GSTIN/Place of Supply & **Save as Client** fills all fields.
+3. Record a Receipt → reverse it → confirm **Cash Book** nets to `₹0` and **Check My Books** passes.
+4. Open **GSTR Returns** → check **3.1(a)** parity banner and try **GSTR-3B JSON** export.
+5. Check the **Invoices** table scrollbar and **Actions** column pinning at your screen resolution.

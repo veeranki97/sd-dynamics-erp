@@ -7,6 +7,7 @@
 **GST billing · Accounting · Work Orders · Procurement · HRMS · Payroll**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](LICENSE.txt)
+[![CI](https://github.com/veeranki97/sd-dynamics-erp/actions/workflows/ci.yml/badge.svg)](https://github.com/veeranki97/sd-dynamics-erp/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/veeranki97/sd-dynamics-erp?label=latest%20release&color=2563eb&style=flat-square)](https://github.com/veeranki97/sd-dynamics-erp/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/veeranki97/sd-dynamics-erp?style=flat-square&color=eab308)](https://github.com/veeranki97/sd-dynamics-erp/stargazers)
 [![Open issues](https://img.shields.io/github/issues/veeranki97/sd-dynamics-erp?style=flat-square&color=8b5cf6)](https://github.com/veeranki97/sd-dynamics-erp/issues)
@@ -55,7 +56,8 @@ The goal is not simply to add more features. The goal is to make everyday busine
 - Tax invoices, proforma invoices / estimates, quotations (with R0/R1 revision tracking), bills of supply, credit notes and delivery challans.
 - CGST, SGST and IGST calculations, mixed tax rates, discounts and round-off.
 - Unified 5-tab Customise Invoice panel with auto-scrolling live preview, vector PDF output, UPI QR and amount in words.
-- GSTR-1 / GSTR-3B-oriented reports and exports, plus GSTR-2B import and matching helpers.
+- GSTR-1 / GSTR-3B-oriented reports and exports with **pre-export parity gate** (`3.1(a)` vs `B2B + B2C + DN − CN` & HSN summary), plus GSTR-2B import and matching helpers.
+- Real **cryptographic `.pfx` / `.p12` PDF digital signing** (PKCS#7 `/ByteRange`, clickable verification widget, DPAPI-encrypted key storage) with option-controlled per-document signing (`Invoice`, `Quotation`, `PO`, `Receipt`, `Letter`, `BDV`).
 - E-way bill / e-invoice JSON exports and TDS / TCS reporting fields.
 - Official Letters & BDV Test Reports module with tracked reference numbers and universal inline table builder.
 
@@ -90,7 +92,9 @@ The goal is not simply to add more features. The goal is to make everyday busine
 
 ### 🔐 Local-first data, updates and recovery
 
+- **Native Windows WebView2 Desktop App** window (~1 MB shell, isolated profile, own taskbar icon & system tray — automatic browser fallback if WebView2 is absent).
 - SQLite WAL primary database with fast slim-list + gzip API for 2,000+ invoices, plus JSON mirror support.
+- One-click **Check My Books** read-only hygiene scanner (flags failed GL posts, unbalanced journals, reversed receipts still on Cash Book, and duplicate invoice numbers).
 - Local backup, restore, unlocked "Move to another PC" ZIP export, and password-encrypted `.sdbak.enc` (AES-256-GCM) backup export.
 - Automatic sync of browser appearance/rules/settings into backups so restores carry your full workspace.
 - Online GitHub update **and** offline **Update from File (ZIP)** with safety backups and in-app restart screen.
