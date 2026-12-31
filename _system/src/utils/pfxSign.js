@@ -84,6 +84,7 @@ function downloadBase64Pdf(b64, filename) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return blob;
 }
 
 /**
@@ -96,7 +97,7 @@ export async function saveJsPdfWithOptionalPfx(doc, filename, docType, opts = {}
     const status = await getPfxStatusCached();
     if (!status?.configured || !status?.enabled || !status?.targets?.[targetKey]) {
       doc.save(filename);
-      return { signed: false };
+      return { signed: false, signedBlob: null };
     }
     const ab = doc.output('arraybuffer');
     const pdfBase64 = arrayBufferToBase64(ab);
@@ -107,17 +108,17 @@ export async function saveJsPdfWithOptionalPfx(doc, filename, docType, opts = {}
       body: JSON.stringify({
         pdfBase64,
         docType: targetKey,
-        reason: opts.reason || `Digitally authorised ${targetKey}`,
-        location: opts.location || 'India',
-        contactInfo: opts.contactInfo || '',
+        reason: opts.reason || `Digitally signed ${targetKey}`,
+        location: (status.subjectL || status.subjectST) ? status.certLocation : (opts.location || status.certLocation || 'India'),
+        contactInfo: opts.contactInfo || status.subjectEmail || '',
         sigRect: doc?.__sdPfxSigRect || null,
       }),
     });
     const j = await r.json().catch(() => ({}));
     if (r.ok && j?.ok && j?.signedBase64 && !j?.skipped) {
-      downloadBase64Pdf(j.signedBase64, filename);
+      const signedBlob = downloadBase64Pdf(j.signedBase64, filename);
       toast(`PDF digitally signed (.pfx): ${j.signer || 'DSC'}`, 'success', 3200);
-      return { signed: true, signer: j.signer };
+      return { signed: true, signer: j.signer, signedBlob };
     }
     if (!j?.skipped && j?.error) {
       toast(`.pfx signing skipped (${j.error}) — downloaded unsigned PDF`, 'warning', 5000);
@@ -126,5 +127,5 @@ export async function saveJsPdfWithOptionalPfx(doc, filename, docType, opts = {}
     toast(`.pfx signing failed (${e?.message || 'error'}) — downloaded unsigned PDF`, 'warning', 4500);
   }
   doc.save(filename);
-  return { signed: false };
+  return { signed: false, signedBlob: null };
 }

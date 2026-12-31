@@ -421,7 +421,7 @@ export default function SettingsView({ onSaved }) {
   const [profile, setProfile] = useState({
     businessName: '', address: '', state: '', gstin: '', pan: '',
     email: '', phone: '', bankName: '', accountNumber: '', ifsc: '',
-    logo: '', logoHeight: 48, signature: '', stamp: '', stampHeight: 70, upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices',
+    logo: '', logoHeight: 48, signature: '', stamp: '', stampHeight: 70, upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices', googleDriveAutoUploadPdf: false,
   });
   const [activeSection, setActiveSection] = useState(JUMP_NAV_SECTIONS[0]?.[0] || 'section-company');
   const [settingsTab, setSettingsTab] = useState('company');
@@ -1115,7 +1115,7 @@ export default function SettingsView({ onSaved }) {
     setProfile({
       businessName: '', address: '', city: '', state: '', pin: '', country: detectCountryFromBrowser(),
       gstin: '', pan: '', email: '', phone: '', bankName: '', accountNumber: '', ifsc: '', swift: '',
-      logo: '', logoHeight: 48, signature: '', stamp: '', stampHeight: 58, upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices',
+      logo: '', logoHeight: 48, signature: '', stamp: '', stampHeight: 58, upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices', googleDriveAutoUploadPdf: false,
     });
     setTaxIdWarning('');
     companyFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2311,6 +2311,14 @@ export default function SettingsView({ onSaved }) {
                   <label className="form-label" style={S.label}>Drive Folder Name</label>
                   <input type="text" name="googleDriveFolder" className="form-input" value={profile.googleDriveFolder} onChange={handleChange}
                     placeholder="GST Billing Invoices" />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: '0.74rem', cursor: 'pointer', color: 'var(--text)' }}>
+                    <input
+                      type="checkbox"
+                      checked={!!profile.googleDriveAutoUploadPdf}
+                      onChange={(e) => setProfile((prev) => ({ ...prev, googleDriveAutoUploadPdf: e.target.checked }))}
+                    />
+                    Auto-upload downloaded invoice PDFs to Google Drive
+                  </label>
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label" style={S.label}>Status</label>

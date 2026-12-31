@@ -496,32 +496,53 @@ export function activeGlJournals(journals) {
 export function effectiveGlJournals(journals) {
   const list = journals || [];
   const active = activeGlJournals(list);
-  const engineRefs = new Set();
+  const docFamily = (j) => {
+    const rt = String(j?.sourceType || j?.refType || j?.type || '').toLowerCase().trim();
+    if (/^(tax_invoice|credit_note|debit_note|invoice|sale|sales)$/.test(rt)) return 'sale';
+    if (/^(receipt|payment|advance|receipt_reversal|receipt-reversal|payment-reversal|payment_reversal)$/.test(rt)) return 'receipt';
+    if (/^expense/.test(rt)) return 'expense';
+    if (/^purchase/.test(rt)) return 'purchase';
+    if (/^vendor_payment/.test(rt)) return 'vendor_payment';
+    const id = String(j?.id || '').toLowerCase();
+    if (/^jnl_(gl_)?(inv|tax|sale|cn|dn)/.test(id)) return 'sale';
+    if (/^jnl_(gl_)?(pay|rec|rcp)/.test(id)) return 'receipt';
+    if (/^jnl_(gl_)?exp/.test(id)) return 'expense';
+    if (/^jnl_(gl_)?pur/.test(id)) return 'purchase';
+    return 'other';
+  };
+  const engineRefsByFamily = new Map();
+  const hasEngine = list.some((j) => j && j.glEngine === true);
+  if (!hasEngine) return active;
+
   for (const j of list) {
     if (!j || j.glEngine !== true) continue;
-    for (const k of [j.sourceId, j.refId, j.refLabel, j.againstInvoice, j.invoiceNumber, j.receiptNumber, j.receiptNo]) {
+    const fam = docFamily(j);
+    if (!engineRefsByFamily.has(fam)) engineRefsByFamily.set(fam, new Set());
+    const refs = engineRefsByFamily.get(fam);
+    const keys = fam === 'receipt'
+      ? [j.sourceId, j.refId, j.refLabel, j.receiptNumber, j.receiptNo]
+      : [j.sourceId, j.refId, j.refLabel, j.invoiceNumber, j.againstInvoice];
+    for (const k of keys) {
       const s = String(k || '').trim();
-      if (s) engineRefs.add(s);
+      if (s) refs.add(s);
     }
   }
-  const hasEngine = engineRefs.size > 0 || list.some((j) => j && j.glEngine === true);
-  if (!hasEngine) return active;
 
   return active.filter((j) => {
     if (j.glEngine === true) return true;
     const rt = String(j.refType || j.sourceType || j.type || '').toLowerCase();
     const isManual = rt === 'manual_journal' || rt === 'opening_balance' || rt === 'period_close' || rt === 'period-close' || rt === 'contra' || (!rt && !/^jnl_(inv|pay|exp|rec|rcp)/i.test(String(j.id || '')));
     if (isManual) return true;
-    // Drop legacy auto-journals that are already covered by an engine journal
-    const keys = [j.sourceId, j.refId, j.refLabel, j.againstInvoice, j.invoiceNumber, j.receiptNumber, j.receiptNo]
+    const fam = docFamily(j);
+    const refs = engineRefsByFamily.get(fam);
+    if (!refs || refs.size === 0) return true;
+    const keys = (fam === 'receipt'
+      ? [j.sourceId, j.refId, j.refLabel, j.receiptNumber, j.receiptNo]
+      : [j.sourceId, j.refId, j.refLabel, j.invoiceNumber, j.againstInvoice]
+    )
       .map((x) => String(x || '').trim())
       .filter(Boolean);
-    if (keys.some((k) => engineRefs.has(k))) return false;
-    // Also drop direct legacy payment-reversal rows when no matching non-engine payment exists
-    if (rt === 'payment-reversal' && j.reversesId == null) {
-      const idMatch = keys.some((k) => engineRefs.has(k));
-      if (idMatch) return false;
-    }
+    if (keys.some((k) => refs.has(k))) return false;
     return true;
   });
 }

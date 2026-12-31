@@ -575,6 +575,7 @@ export async function buildVectorInvoicePdf({
   invoiceOptions = {},
   printSettings = null,
   doc: existingDoc = null,
+  pfxInfo = null,
 }) {
   const { jsPDF } = await import('jspdf');
   let QRCodeMod = null;
@@ -1066,7 +1067,7 @@ export async function buildVectorInvoicePdf({
     const sigTitleText = ps.signatureName || 'Authorised Signatory';
     const signerEntity = profile.businessName || '';
     const stampIst = formatStampIst();
-    const locStr = [profile.state, profile.country || 'India'].filter(Boolean).join(', ');
+    const locStr = [profile.city, profile.state, profile.country || 'India'].filter(Boolean).join(', ');
 
     const sigImg = profile?.signature || ps.signatureImage;
     const stampImg = resolveStampImage(profile, ps);
@@ -1108,10 +1109,16 @@ export async function buildVectorInvoicePdf({
     cellText(sigTitleText, ax, cy, { bold: true, size: 8.2, align, color: INK });
     cy += 3.2;
 
-    // Honest monochrome black-bordered electronic authorisation box
-    // (does not falsely claim a cryptographic PAdES / DSC signature)
+    // Honest monochrome black-bordered signature/authorisation box:
+    // switches to "DIGITALLY SIGNED" with real .pfx cert fields only when .pfx signing is active.
+    const hasPfx = !!(pfxInfo && pfxInfo.subjectCN);
+    const hasCertCityState = !!(hasPfx && (pfxInfo.subjectL || pfxInfo.subjectST));
+    const pfxLoc = hasPfx ? (hasCertCityState ? pfxInfo.certLocation : (locStr || pfxInfo.certLocation || 'India')) : locStr;
+    const pfxSerialShort = hasPfx && pfxInfo.serialNumber
+      ? (pfxInfo.serialNumber.length > 16 ? `${pfxInfo.serialNumber.slice(0, 8)}…${pfxInfo.serialNumber.slice(-6)}` : pfxInfo.serialNumber)
+      : '';
     const cardW = 60;
-    const cardH = shaHex ? 19.5 : 16.5;
+    const cardH = hasPfx ? (shaHex ? 22.0 : 19.2) : (shaHex ? 19.5 : 16.5);
     const cardX = isRight ? (ax - cardW) : ax;
     const cardY = cy;
     doc.setFillColor(255, 255, 255);
@@ -1127,40 +1134,67 @@ export async function buildVectorInvoicePdf({
       };
     } catch { /* ignore */ }
 
-    // Minimal monochrome checkmark icon
+    // Option A: emerald green circle-tick & heading for real .pfx signatures; monochrome black when unsigned
     const cCx = cardX + 3.8;
     const cCy = cardY + 3.7;
-    doc.setDrawColor(17, 24, 39);
-    doc.setLineWidth(0.32);
+    if (hasPfx) doc.setDrawColor(5, 150, 105);
+    else doc.setDrawColor(17, 24, 39);
+    doc.setLineWidth(hasPfx ? 0.36 : 0.32);
     doc.circle(cCx, cCy, 1.45, 'S');
     doc.line(cCx - 0.65, cCy - 0.05, cCx - 0.12, cCy + 0.52);
     doc.line(cCx - 0.12, cCy + 0.52, cCx + 0.78, cCy - 0.62);
 
-    cellText('ELECTRONICALLY AUTHORISED', cardX + 6.6, cardY + 4.5, { bold: true, size: 5.9, color: INK });
+    cellText(
+      hasPfx ? 'DIGITALLY SIGNED' : 'ELECTRONICALLY AUTHORISED',
+      cardX + 6.6,
+      cardY + 4.5,
+      { bold: true, size: 5.9, color: hasPfx ? [4, 120, 87] : INK }
+    );
     doc.setDrawColor(203, 213, 225);
     doc.setLineWidth(0.20);
     doc.line(cardX + 2.0, cardY + 6.0, cardX + cardW - 2.0, cardY + 6.0);
 
     const shortHash = shaHex ? `${shaHex.slice(0, 10)}…${shaHex.slice(-8)}` : '';
-    cellText(`Authorised by: ${signerEntity}`, cardX + 2.5, cardY + 8.9, { bold: true, size: 5.8, color: INK });
-    cellText(`Issued: ${stampIst}`, cardX + 2.5, cardY + 11.7, { size: 5.6, color: MUTED });
-    cellText(`Location: ${locStr}`, cardX + 2.5, cardY + 14.4, { size: 5.6, color: MUTED });
-    if (shortHash) {
-      doc.setFont('courier', 'normal'); doc.setFontSize(5.3); doc.setTextColor(55, 65, 81);
-      doc.text(`Doc Hash: ${shortHash}`, cardX + 2.5, cardY + 17.2);
-      doc.setFont(fontFam, 'normal');
+    if (hasPfx) {
+      cellText(`Signed by: ${pfxInfo.subjectCN}`, cardX + 2.5, cardY + 8.9, { bold: true, size: 5.7, color: INK });
+      cellText(`Date: ${stampIst}`, cardX + 2.5, cardY + 11.6, { size: 5.4, color: MUTED });
+      cellText(`Location: ${pfxLoc}`, cardX + 2.5, cardY + 14.3, { size: 5.4, color: MUTED });
+      cellText(`CA: ${String(pfxInfo.issuerCN || '').slice(0, 34)}`, cardX + 2.5, cardY + 17.0, { size: 5.2, color: MUTED });
+      if (shortHash) {
+        doc.setFont('courier', 'normal'); doc.setFontSize(5.1); doc.setTextColor(55, 65, 81);
+        doc.text(`Hash: ${shortHash}`, cardX + 2.5, cardY + 19.7);
+        doc.setFont(fontFam, 'normal');
+      }
+    } else {
+      cellText(`Authorised by: ${signerEntity}`, cardX + 2.5, cardY + 8.9, { bold: true, size: 5.8, color: INK });
+      cellText(`Issued: ${stampIst}`, cardX + 2.5, cardY + 11.7, { size: 5.6, color: MUTED });
+      cellText(`Location: ${locStr}`, cardX + 2.5, cardY + 14.4, { size: 5.6, color: MUTED });
+      if (shortHash) {
+        doc.setFont('courier', 'normal'); doc.setFontSize(5.3); doc.setTextColor(55, 65, 81);
+        doc.text(`Doc Hash: ${shortHash}`, cardX + 2.5, cardY + 17.2);
+        doc.setFont(fontFam, 'normal');
+      }
     }
 
     // Subtle PDF hover annotation carrying full authorisation & SHA-256 details
     try {
       if (typeof doc.createAnnotation === 'function') {
-        const noteText = [
+        const noteText = (hasPfx ? [
+          `Document: ${docTitle} ${displayDocNumber || ''}`,
+          `Digitally signed by: ${pfxInfo.subjectCN}`,
+          pfxInfo.subjectO ? `Organisation: ${pfxInfo.subjectO}` : '',
+          `Issued by CA: ${pfxInfo.issuerCN || ''}`,
+          pfxSerialShort ? `Cert Serial: ${pfxInfo.serialNumber}` : '',
+          `Date: ${stampIst}`,
+          `Location: ${pfxLoc}`,
+          shaHex ? `Integrity SHA-256: ${shaHex}` : '',
+        ] : [
           `Document: ${docTitle} ${displayDocNumber || ''}`,
           `Electronically authorised by: ${signerEntity}`,
           `Issued: ${stampIst}`,
           `Location: ${locStr}`,
           shaHex ? `Integrity SHA-256: ${shaHex}` : '',
-        ].filter(Boolean).join('\n');
+        ]).filter(Boolean).join('\n');
         doc.createAnnotation({
           type: 'text',
           title: 'Authorisation Details',
@@ -2961,6 +2995,7 @@ export function drawUniversalSignatureBox(doc, {
   fontFam = 'helvetica',
   showStamp = false,
   stampLeftMinX = 15,
+  pfxInfo = null,
 } = {}) {
   const cfg = ps || getPrintSettings();
   if (cfg.signatureShow === false) return topY;
@@ -3004,14 +3039,17 @@ export function drawUniversalSignatureBox(doc, {
   const signerEntity = cleanPdfText(profile?.businessName || '');
   const sigTitleText = cleanPdfText(cfg.signatureName || 'Authorised Signatory');
   const stampIst = formatStampIst();
-  const locStr = cleanPdfText([profile?.state, profile?.country || 'India'].filter(Boolean).join(', '));
+  const locStr = cleanPdfText([profile?.city, profile?.state, profile?.country || 'India'].filter(Boolean).join(', '));
 
   doc.setFont(fontFam, 'bold'); doc.setFontSize(8.0); doc.setTextColor(17, 24, 39);
   doc.text(sigTitleText, rightX, cy, { align: 'right' });
   cy += 2.8;
 
+  const hasPfx = !!(pfxInfo && pfxInfo.subjectCN);
+  const hasCertCityState = !!(hasPfx && (pfxInfo.subjectL || pfxInfo.subjectST));
+  const pfxLoc = hasPfx ? cleanPdfText(hasCertCityState ? pfxInfo.certLocation : (locStr || pfxInfo.certLocation || 'India')) : locStr;
   const cardW = 58;
-  const cardH = shaHex ? 18.8 : 15.8;
+  const cardH = hasPfx ? (shaHex ? 21.5 : 18.6) : (shaHex ? 18.8 : 15.8);
   const cardX = rightX - cardW;
   const cardY = cy;
   doc.setFillColor(255, 255, 255);
@@ -3027,38 +3065,66 @@ export function drawUniversalSignatureBox(doc, {
     };
   } catch { /* ignore */ }
 
+  // Option A: emerald green circle-tick & heading for real .pfx signatures; monochrome black when unsigned
   const cCx = cardX + 3.6;
   const cCy = cardY + 3.6;
-  doc.setDrawColor(17, 24, 39); doc.setLineWidth(0.3);
+  if (hasPfx) doc.setDrawColor(5, 150, 105);
+  else doc.setDrawColor(17, 24, 39);
+  doc.setLineWidth(hasPfx ? 0.35 : 0.3);
   doc.circle(cCx, cCy, 1.4, 'S');
   doc.line(cCx - 0.6, cCy - 0.05, cCx - 0.1, cCy + 0.5);
   doc.line(cCx - 0.1, cCy + 0.5, cCx + 0.72, cCy - 0.6);
 
-  doc.setFont(fontFam, 'bold'); doc.setFontSize(5.8); doc.setTextColor(17, 24, 39);
-  doc.text('ELECTRONICALLY AUTHORISED', cardX + 6.4, cardY + 4.4);
+  doc.setFont(fontFam, 'bold'); doc.setFontSize(5.8);
+  if (hasPfx) doc.setTextColor(4, 120, 87);
+  else doc.setTextColor(17, 24, 39);
+  doc.text(hasPfx ? 'DIGITALLY SIGNED' : 'ELECTRONICALLY AUTHORISED', cardX + 6.4, cardY + 4.4);
   doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.2);
   doc.line(cardX + 2.0, cardY + 5.8, cardX + cardW - 2.0, cardY + 5.8);
 
-  doc.setFont(fontFam, 'bold'); doc.setFontSize(5.7); doc.setTextColor(17, 24, 39);
-  doc.text(`Authorised by: ${signerEntity}`, cardX + 2.5, cardY + 8.6);
-  doc.setFont(fontFam, 'normal'); doc.setFontSize(5.5); doc.setTextColor(71, 85, 105);
-  doc.text(`Issued: ${stampIst}`, cardX + 2.5, cardY + 11.3);
-  doc.text(`Location: ${locStr}`, cardX + 2.5, cardY + 13.9);
-  if (shaHex) {
-    doc.setFont('courier', 'normal'); doc.setFontSize(5.2); doc.setTextColor(55, 65, 81);
-    doc.text(`Doc Hash: ${String(shaHex).slice(0, 10)}…${String(shaHex).slice(-8)}`, cardX + 2.5, cardY + 16.6);
-    doc.setFont(fontFam, 'normal');
+  if (hasPfx) {
+    doc.setFont(fontFam, 'bold'); doc.setFontSize(5.6); doc.setTextColor(17, 24, 39);
+    doc.text(`Signed by: ${cleanPdfText(pfxInfo.subjectCN)}`, cardX + 2.5, cardY + 8.6);
+    doc.setFont(fontFam, 'normal'); doc.setFontSize(5.3); doc.setTextColor(71, 85, 105);
+    doc.text(`Date: ${stampIst}`, cardX + 2.5, cardY + 11.2);
+    doc.text(`Location: ${pfxLoc}`, cardX + 2.5, cardY + 13.8);
+    doc.text(`CA: ${cleanPdfText(String(pfxInfo.issuerCN || '').slice(0, 34))}`, cardX + 2.5, cardY + 16.4);
+    if (shaHex) {
+      doc.setFont('courier', 'normal'); doc.setFontSize(5.0); doc.setTextColor(55, 65, 81);
+      doc.text(`Hash: ${String(shaHex).slice(0, 10)}…${String(shaHex).slice(-8)}`, cardX + 2.5, cardY + 19.0);
+      doc.setFont(fontFam, 'normal');
+    }
+  } else {
+    doc.setFont(fontFam, 'bold'); doc.setFontSize(5.7); doc.setTextColor(17, 24, 39);
+    doc.text(`Authorised by: ${signerEntity}`, cardX + 2.5, cardY + 8.6);
+    doc.setFont(fontFam, 'normal'); doc.setFontSize(5.5); doc.setTextColor(71, 85, 105);
+    doc.text(`Issued: ${stampIst}`, cardX + 2.5, cardY + 11.3);
+    doc.text(`Location: ${locStr}`, cardX + 2.5, cardY + 13.9);
+    if (shaHex) {
+      doc.setFont('courier', 'normal'); doc.setFontSize(5.2); doc.setTextColor(55, 65, 81);
+      doc.text(`Doc Hash: ${String(shaHex).slice(0, 10)}…${String(shaHex).slice(-8)}`, cardX + 2.5, cardY + 16.6);
+      doc.setFont(fontFam, 'normal');
+    }
   }
 
   try {
     if (typeof doc.createAnnotation === 'function') {
-      const noteText = [
+      const noteText = (hasPfx ? [
+        docTitle ? `Document: ${docTitle} ${docNumber || ''}`.trim() : '',
+        `Digitally signed by: ${pfxInfo.subjectCN}`,
+        pfxInfo.subjectO ? `Organisation: ${pfxInfo.subjectO}` : '',
+        `Issued by CA: ${pfxInfo.issuerCN || ''}`,
+        pfxInfo.serialNumber ? `Cert Serial: ${pfxInfo.serialNumber}` : '',
+        `Date: ${stampIst}`,
+        `Location: ${pfxLoc}`,
+        shaHex ? `Integrity SHA-256: ${shaHex}` : '',
+      ] : [
         docTitle ? `Document: ${docTitle} ${docNumber || ''}`.trim() : '',
         `Electronically authorised by: ${signerEntity}`,
         `Issued: ${stampIst}`,
         `Location: ${locStr}`,
         shaHex ? `Integrity SHA-256: ${shaHex}` : '',
-      ].filter(Boolean).join('\n');
+      ]).filter(Boolean).join('\n');
       doc.createAnnotation({
         type: 'text',
         title: 'Authorisation Details',

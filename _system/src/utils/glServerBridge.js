@@ -480,9 +480,10 @@ export function afterBillDeleted(ctx, billId, reason = 'bill deleted') {
  */
 export function afterReceiptDeleted(ctx, receiptOrId, reason = 'receipt deleted') {
   try {
-    if (!ctx || !ctx.engine || typeof ctx.engine.engineEnabled !== 'function' || !ctx.engine.engineEnabled()) {
-      return { skipped: true, reason: 'engine_off' };
+    if (!ctx || !ctx.engine) {
+      return { skipped: true, reason: 'no_engine' };
     }
+    const engineOn = typeof ctx.engine.engineEnabled === 'function' && ctx.engine.engineEnabled();
     const obj = receiptOrId && typeof receiptOrId === 'object' ? receiptOrId : null;
     const keys = [
       obj ? obj.id : receiptOrId,
@@ -497,6 +498,9 @@ export function afterReceiptDeleted(ctx, receiptOrId, reason = 'receipt deleted'
       j && !j.isReversed && !j.IsReversed && !j.reversed && !j.isReversal && !j.reversesId && !j.reversedBy;
     const targets = journals.filter((j) => {
       if (!isActive(j)) return false;
+      // If GL engine is disabled, still reverse glEngine:true journals (e.g. receipt fallback)
+      // so Cash Book never keeps an orphaned receipt entry after reversal.
+      if (!engineOn && j.glEngine !== true) return false;
       const st = String(j.sourceType || j.refType || j.type || '').toLowerCase();
       if (!/^(receipt|payment|advance)$/i.test(st)) return false;
       return keySet.has(String(j.sourceId || '').trim()) ||
@@ -505,7 +509,7 @@ export function afterReceiptDeleted(ctx, receiptOrId, reason = 'receipt deleted'
         keySet.has(String(j.receiptNumber || '').trim()) ||
         keySet.has(String(j.receiptNo || '').trim());
     });
-    if (!targets.length) return { skipped: true, reason: 'no_journal' };
+    if (!targets.length) return { skipped: true, reason: engineOn ? 'no_journal' : 'engine_off' };
     if (typeof ctx.engine.reverseJournal !== 'function') {
       return { ok: false, error: 'reverseJournal missing' };
     }

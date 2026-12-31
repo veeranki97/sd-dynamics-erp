@@ -11,7 +11,7 @@ import { getHsnMaster, addHsnCode, getUnitMaster } from '../utils/masterData';
 import { journalFromTaxInvoice, journalApplyCustomerAdvance } from '../utils/ledger';
 import { saveJournalIfLegacy } from '../utils/glClient';
 import { getPrintSettings, savePrintSettings, buildVectorInvoicePdf } from '../utils/printSettings';
-import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
+import { saveJsPdfWithOptionalPfx, getPfxStatusCached, normalizePfxTargetKey } from '../utils/pfxSign';
 import { sharePdfOnWhatsApp } from '../utils/whatsappPdfShare';
 import { confirmAction, promptAction } from './ConfirmModal';
 import PrintPreviewModal from './PrintPreviewModal';
@@ -398,7 +398,7 @@ const LineItem = memo(function LineItem({
   currency, profileCountry, suggestions,
   onFieldChange, onSelectProduct, onSetProductSearch,
   onAddCustomUnit, onAddCustomSac, onRemoveCustomUnit, onRemove, onFillDownRow, clampNonNeg,
-  isLastRow, onAddRow, onReorderItem,
+  isLastRow, onAddRow, onReorderItem, lockTaxRate = false,
 }) {
   // v1.10.37 — Keyboard shortcut: Enter on any input inside the LAST
   // row adds a new row. Muscle-memory for POS users — reported: "if
@@ -591,8 +591,11 @@ const LineItem = memo(function LineItem({
       )}
       {showGST && (
         <div className="line-item-field" style={{ flex: 1, minWidth: 72 }}>
-          <label className="form-label">{taxLabel} %</label>
+          <label className="form-label">{taxLabel} %{lockTaxRate ? ' (locked)' : ''}</label>
           <select className="form-input"
+            disabled={lockTaxRate}
+            title={lockTaxRate ? 'Locked to original Tax Invoice — click "Unlock fields" above to override' : undefined}
+            style={lockTaxRate ? { background: 'var(--bg-secondary, #f1f5f9)', color: 'var(--text-muted, #64748b)', cursor: 'not-allowed' } : undefined}
             value={countryTaxRates.includes(Number(item.taxPercent)) ? String(item.taxPercent) : '__custom__'}
             onChange={async (e) => {
               if (e.target.value === '__custom__') {
@@ -1067,6 +1070,10 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
   const [showShareModal, setShowShareModal] = useState(false);
   const [clientDropOpen, setClientDropOpen] = useState(false);
   const [pendingSaveKind, setPendingSaveKind] = useState(null); // 'save' | 'pdf' | 'print'
+  const [cnFieldsUnlocked, setCnFieldsUnlocked] = useState(false);
+  const isCnLockedToParent = invoiceType === 'credit-note'
+    && Boolean(details.originalInvoiceRef || details.originalInvoiceNumber)
+    && !cnFieldsUnlocked;
 
 
   const typeConfig = INVOICE_TYPES[invoiceType];
@@ -3038,7 +3045,7 @@ const validateForSave = useCallback(() => {
       const latestProfile = await getProfile();
       const clientId = latestProfile.googleClientId;
       const folderName = latestProfile.googleDriveFolder || 'GST Billing Invoices';
-      if (!clientId) return;
+      if (!clientId || !latestProfile.googleDriveAutoUploadPdf) return;
 
       const hasToken = await ensureToken(clientId);
       if (!hasToken) {
@@ -3170,6 +3177,9 @@ const printInvoiceViaIframe = async () => {
     // text, sharp zoom, small files) using the same form data as the live preview.
     if (paperCfg.kind !== 'thermal') {
       try {
+        const pfxStatus = await getPfxStatusCached();
+        const pfxKey = normalizePfxTargetKey(invoiceType || 'tax-invoice');
+        const activePfxInfo = (pfxStatus?.configured && pfxStatus?.enabled && pfxStatus?.targets?.[pfxKey]) ? pfxStatus : null;
         const doc = await buildVectorInvoicePdf({
           profile: profile || {},
           client: client || {},
@@ -3189,6 +3199,7 @@ const printInvoiceViaIframe = async () => {
             paidAmount: Number(editingBill?.paidAmount ?? invoiceOptions?.paidAmount ?? 0) || 0,
           },
           printSettings,
+          pfxInfo: activePfxInfo,
         });
         return doc;
       } catch (vecErr) {
@@ -4147,14 +4158,16 @@ const printInvoiceViaIframe = async () => {
 
       // Step 3: Trigger real file download (cryptographically signed if .pfx enabled for this doc type)
       const fileName = `${String(details.invoiceNumber || typeConfig.prefix || 'invoice').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
-      await saveJsPdfWithOptionalPfx(pdf, fileName, invoiceType, {
-        reason: `Authorised ${typeConfig?.title || 'Document'} ${details.invoiceNumber || ''}`.trim(),
+      const signedRes = await saveJsPdfWithOptionalPfx(pdf, fileName, invoiceType, {
+        reason: `Digitally signed ${typeConfig?.title || 'Document'} ${details.invoiceNumber || ''}`.trim(),
         location: [profile?.city, profile?.state, 'India'].filter(Boolean).join(', '),
       });
 
-      // Step 4: Non-fatal post-download archival (never shows misleading "Failed to generate PDF"!)
-      let pdfBlob = null;
-      try { pdfBlob = pdf.output('blob'); } catch (blobErr) { console.warn('[generatePDF] blob output:', blobErr); }
+      // Step 4: Non-fatal post-download archival (archive & upload the signed bytes when .pfx applied)
+      let pdfBlob = signedRes?.signedBlob || null;
+      if (!pdfBlob) {
+        try { pdfBlob = pdf.output('blob'); } catch (blobErr) { console.warn('[generatePDF] blob output:', blobErr); }
+      }
       const clientName = client?.name || 'General';
       if (pdfBlob) {
         const invoiceDate = details.invoiceDate ? new Date(details.invoiceDate) : new Date();
@@ -5190,8 +5203,12 @@ const printInvoiceViaIframe = async () => {
                   : null;
                 return (
                   <div className="form-group">
-                    <label className="form-label">{cc.taxIdLabel}</label>
+                    <label className="form-label">{cc.taxIdLabel}{isCnLockedToParent ? ' (locked)' : ''}</label>
                     <input type="text" className="form-input" value={client.gstin}
+                      readOnly={isCnLockedToParent}
+                      disabled={isCnLockedToParent}
+                      title={isCnLockedToParent ? 'Locked to original Tax Invoice — click "Unlock fields" below to override' : undefined}
+                      style={isCnLockedToParent ? { background: 'var(--bg-secondary, #f1f5f9)', color: 'var(--text-muted, #64748b)', cursor: 'not-allowed' } : undefined}
                       onChange={(e) => {
                         const g = e.target.value.toUpperCase();
                         const norm = g.replace(/[^0-9A-Z]/g, '');
@@ -5398,15 +5415,21 @@ const printInvoiceViaIframe = async () => {
                 const posOpts = getStatesForCountry(profile?.country);
                 return (
                   <div className="form-group">
-                    <label className="form-label">Place of Supply</label>
+                    <label className="form-label">Place of Supply{isCnLockedToParent ? ' (locked)' : ''}</label>
                     {posOpts.length > 0 ? (
                       <select className="form-input" value={details.placeOfSupply}
+                        disabled={isCnLockedToParent}
+                        title={isCnLockedToParent ? 'Locked to original Tax Invoice — click "Unlock fields" below to override' : undefined}
+                        style={isCnLockedToParent ? { background: 'var(--bg-secondary, #f1f5f9)', color: 'var(--text-muted, #64748b)', cursor: 'not-allowed' } : undefined}
                         onChange={(e) => setDetails({ ...details, placeOfSupply: e.target.value })}>
                         <option value="">Defaults to Client State</option>
                         {posOpts.map(s => <option key={s} value={s}>{s}</option>)}
                       </select>
                     ) : (
                       <input type="text" className="form-input" value={details.placeOfSupply}
+                        readOnly={isCnLockedToParent}
+                        disabled={isCnLockedToParent}
+                        style={isCnLockedToParent ? { background: 'var(--bg-secondary, #f1f5f9)', color: 'var(--text-muted, #64748b)', cursor: 'not-allowed' } : undefined}
                         onChange={(e) => setDetails({ ...details, placeOfSupply: e.target.value })} placeholder="State / Region" />
                     )}
                   </div>
@@ -5428,7 +5451,10 @@ const printInvoiceViaIframe = async () => {
                           type="button"
                           className="btn btn-secondary"
                           style={{ fontSize: '0.72rem', padding: '0.2rem 0.55rem' }}
-                          onClick={() => applyParentInvoiceForNote(matchedParent, { forceItems: true })}
+                          onClick={() => {
+                            setCnFieldsUnlocked(false);
+                            applyParentInvoiceForNote(matchedParent, { forceItems: true });
+                          }}
                           title="Replace current line items with items from the original invoice"
                         >
                           Reload Items from {matchedParent.invoiceNumber}
@@ -5442,6 +5468,7 @@ const printInvoiceViaIframe = async () => {
                         onChange={(e) => {
                           const picked = findParentInvoiceByRef(e.target.value);
                           if (picked) {
+                            setCnFieldsUnlocked(false);
                             applyParentInvoiceForNote(picked, { forceItems: false });
                           }
                         }}
@@ -5462,6 +5489,7 @@ const printInvoiceViaIframe = async () => {
                           const val = e.target.value;
                           const hit = findParentInvoiceByRef(val);
                           if (hit) {
+                            setCnFieldsUnlocked(false);
                             applyParentInvoiceForNote(hit, { forceItems: false });
                           } else {
                             setDetails((prev) => ({
@@ -5490,6 +5518,36 @@ const printInvoiceViaIframe = async () => {
                         {matchedParent.clientName || matchedParent.data?.client?.name}
                         {' · '}
                         {formatCurrency(matchedParent.totalAmount || matchedParent.data?.totals?.total || 0)}
+                      </div>
+                    )}
+                    {invoiceType === 'credit-note' && Boolean(currentRef) && (
+                      <div style={{
+                        marginTop: '0.5rem',
+                        padding: '0.45rem 0.65rem',
+                        borderRadius: 8,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.5rem',
+                        flexWrap: 'wrap',
+                        fontSize: '0.73rem',
+                        border: `1px solid ${cnFieldsUnlocked ? '#fcd34d' : '#bfdbfe'}`,
+                        background: cnFieldsUnlocked ? 'rgba(245, 158, 11, 0.10)' : 'rgba(37, 99, 235, 0.08)',
+                        color: cnFieldsUnlocked ? '#92400e' : '#1e40af',
+                      }}>
+                        <span>
+                          {cnFieldsUnlocked
+                            ? 'Unlocked — verify GSTIN, Place of Supply & Tax Rate before saving this Credit Note.'
+                            : 'GSTIN, Place of Supply & Tax Rate locked to original invoice — edit Qty/Amount only.'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ fontSize: '0.71rem', padding: '0.18rem 0.55rem' }}
+                          onClick={() => setCnFieldsUnlocked((v) => !v)}
+                        >
+                          {cnFieldsUnlocked ? 'Re-lock fields' : 'Unlock fields'}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -5662,6 +5720,7 @@ const printInvoiceViaIframe = async () => {
                 isLastRow={idx === items.length - 1}
                 onAddRow={addItem}
                 onReorderItem={reorderItems}
+                lockTaxRate={isCnLockedToParent}
               />
             ))}
             </div>

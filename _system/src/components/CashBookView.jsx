@@ -261,7 +261,7 @@ export default function CashBookView({ embedded = false } = {}) {
         if (!invRef) invRef = (j.narration || '').split('—')[0].trim().slice(0, 40);
         entries.push({
           date: j.date,
-          type: j.refType === 'payment-reversal' ? 'Reversal'
+          type: /^(payment-reversal|payment_reversal|receipt-reversal|receipt_reversal)$/i.test(String(j.refType || j.sourceType || '')) ? 'Reversal'
             : (j.sourceType === 'receipt' || j.refType === 'receipt' || j.refType === 'payment' || j.refType === 'advance') ? 'Receipt'
             : (j.sourceType === 'expense' || j.refType === 'expense') ? 'Expense'
             : (j.sourceType === 'purchase' || j.refType === 'purchase') ? 'Purchase'

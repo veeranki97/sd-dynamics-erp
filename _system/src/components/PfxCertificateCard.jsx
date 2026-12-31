@@ -180,6 +180,20 @@ export default function PfxCertificateCard() {
               <div style={{ color: 'var(--text-muted)' }}>
                 Issuer: {status.issuerCN} {expText && <>· <strong style={{ color: expColor }}>{expText}</strong></>}
               </div>
+              {(status.subjectO || status.subjectOU || status.certLocation) && (
+                <div style={{ color: 'var(--text-muted)' }}>
+                  {[status.subjectO, status.subjectOU].filter(Boolean).join(' · ')}
+                  {(status.subjectO || status.subjectOU) && status.certLocation ? ' · ' : ''}
+                  {status.certLocation ? `Location: ${status.certLocation}` : ''}
+                </div>
+              )}
+              {(status.subjectEmail || status.subjectSerial) && (
+                <div style={{ fontSize: '0.67rem', color: 'var(--text-muted)' }}>
+                  {status.subjectEmail ? `Email: ${status.subjectEmail}` : ''}
+                  {status.subjectEmail && status.subjectSerial ? ' · ' : ''}
+                  {status.subjectSerial ? `ID: ${status.subjectSerial}` : ''}
+                </div>
+              )}
               {status.serialNumber && (
                 <div style={{ fontSize: '0.67rem', fontFamily: 'monospace', color: 'var(--text-muted)' }}>Serial: {status.serialNumber}</div>
               )}

@@ -2080,6 +2080,67 @@ export default function GSTReturns() {
             )}
           </div>
 
+          {/* Parity check: GSTR-3B 3.1(a) vs B2B+B2C+DN−CN vs HSN Summary */}
+          {(() => {
+            const hsnTaxableTotal = hsnRows.reduce((s, r) => s + (Number(r.taxable) || 0), 0);
+            const hsnTaxTotal = hsnRows.reduce((s, r) => s + (Number(r.totalTax) || 0), 0);
+            const rawNetTaxable = b2bTotals.taxable + b2cTotals.taxable + dnTotals.taxable - cnTotals.taxable;
+            const expected3bTaxable = Math.max(0, rawNetTaxable);
+            const grandTaxTotal = grandTotals.cgst + grandTotals.sgst + grandTotals.igst + (grandTotals.cess || 0);
+            const diff3bFormula = Math.abs(grandTotals.taxable - expected3bTaxable);
+            const diffHsnTaxable = Math.abs(grandTotals.taxable - hsnTaxableTotal);
+            const diffHsnTax = Math.abs(grandTaxTotal - hsnTaxTotal);
+            const hasCnDn = creditNotes.length > 0 || debitNotes.length > 0;
+            const negativeNet = rawNetTaxable < -1;
+            const isReconciled = diff3bFormula <= 1 && diffHsnTaxable <= 1 && diffHsnTax <= 1 && !negativeNet;
+            const maxDiff = Math.max(diff3bFormula, diffHsnTaxable, diffHsnTax);
+            return (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.3rem',
+                  marginBottom: '0.75rem',
+                  padding: '0.6rem 0.85rem',
+                  borderRadius: '8px',
+                  fontSize: '0.78rem',
+                  border: `1px solid ${isReconciled ? '#a7f3d0' : '#fcd34d'}`,
+                  background: isReconciled ? 'rgba(16, 185, 129, 0.08)' : 'rgba(245, 158, 11, 0.10)',
+                  color: isReconciled ? '#065f46' : '#92400e',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600 }}>
+                    {isReconciled ? <CheckCircle size={14} /> : <AlertTriangle size={14} />}
+                    <span>
+                      {isReconciled
+                        ? 'Reconciled: GSTR-3B Table 3.1(a) matches B2B + B2C + DN − CN & HSN Summary'
+                        : `Parity mismatch detected (max variance ${formatCurrency(maxDiff)}) — review before filing`}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.74rem', fontWeight: 500 }}>
+                    <span>3.1(a) Taxable: <strong>{formatCurrency(grandTotals.taxable)}</strong></span>
+                    <span>HSN Net: <strong>{formatCurrency(hsnTaxableTotal)}</strong></span>
+                    <span>Tax (3B / HSN): <strong>{formatCurrency(grandTaxTotal)}</strong> / <strong>{formatCurrency(hsnTaxTotal)}</strong></span>
+                  </div>
+                </div>
+                {!isReconciled && (
+                  <div style={{ fontSize: '0.73rem', opacity: 0.95 }}>
+                    {diff3bFormula > 1 && <div>• 3.1(a) vs (B2B + B2C + DN − CN) variance: <strong>{formatCurrency(diff3bFormula)}</strong></div>}
+                    {diffHsnTaxable > 1 && <div>• 3.1(a) vs HSN taxable variance: <strong>{formatCurrency(diffHsnTaxable)}</strong> (check RCM, rounding, or zero-rated exports included in HSN)</div>}
+                    {diffHsnTax > 1 && <div>• 3.1(a) vs HSN tax variance: <strong>{formatCurrency(diffHsnTax)}</strong></div>}
+                    {negativeNet && <div>• Credit Notes exceed outward sales by <strong>{formatCurrency(Math.abs(rawNetTaxable))}</strong>; Table 3.1(a) is clamped to ₹0 — carry excess CN forward to next period or verify linked invoices.</div>}
+                  </div>
+                )}
+                {hasCnDn && (
+                  <div style={{ fontSize: '0.72rem', opacity: 0.9 }}>
+                    Note: Period includes {debitNotes.length} Debit Note{debitNotes.length === 1 ? '' : 's'} (+{formatCurrency(dnTotals.taxable)}) and {creditNotes.length} Credit Note{creditNotes.length === 1 ? '' : 's'} (−{formatCurrency(cnTotals.taxable)}). Verify CDNR on GST portal matches before filing.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Table 3.1 — Output Tax */}
           <div className="glass-panel mb-4">
             <div className="table-header"><h3>Table 3.1 — Outward Supplies & Tax</h3></div>

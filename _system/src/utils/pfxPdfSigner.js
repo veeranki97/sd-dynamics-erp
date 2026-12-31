@@ -49,6 +49,13 @@ export function inspectPfxBuffer(pfxBuf, password = '') {
 
   const subjectCN = pickAttr(cert.subject?.attributes, 'CN', 'commonName') || 'Unknown Subject';
   const subjectO = pickAttr(cert.subject?.attributes, 'O', 'organizationName');
+  const subjectOU = pickAttr(cert.subject?.attributes, 'OU', 'organizationalUnitName');
+  const subjectL = pickAttr(cert.subject?.attributes, 'L', 'localityName');
+  const subjectST = pickAttr(cert.subject?.attributes, 'ST', 'stateOrProvinceName');
+  const subjectC = pickAttr(cert.subject?.attributes, 'C', 'countryName');
+  const subjectEmail = pickAttr(cert.subject?.attributes, 'E', 'emailAddress');
+  const subjectSerial = pickAttr(cert.subject?.attributes, 'serialNumber', 'serialNumber');
+  const certLocation = [subjectL, subjectST, subjectC === 'IN' ? 'India' : subjectC].filter(Boolean).join(', ');
   const issuerCN = pickAttr(cert.issuer?.attributes, 'CN', 'commonName') || 'Unknown Issuer';
   const validFrom = cert.validity?.notBefore ? new Date(cert.validity.notBefore).toISOString() : '';
   const validTo = cert.validity?.notAfter ? new Date(cert.validity.notAfter).toISOString() : '';
@@ -59,6 +66,13 @@ export function inspectPfxBuffer(pfxBuf, password = '') {
   return {
     subjectCN,
     subjectO,
+    subjectOU,
+    subjectL,
+    subjectST,
+    subjectC,
+    subjectEmail,
+    subjectSerial,
+    certLocation,
     issuerCN,
     serialNumber: String(cert.serialNumber || '').toUpperCase(),
     validFrom,
@@ -93,13 +107,17 @@ export async function signPdfBufferWithPfx(pdfBuf, pfxBuf, password = '', opts =
     const y1 = Math.max(0, Math.round(pdfH - (Number(rectInfo.y) + Number(rectInfo.h)) * scaleY));
     if (x2 > x1 && y2 > y1) widgetRect = [x1, y1, x2, y2];
   }
+  const hasCertCityState = !!(meta.subjectL || meta.subjectST);
+  const effectiveLocation = hasCertCityState
+    ? meta.certLocation
+    : (opts.location || meta.certLocation || 'India');
   pdflibAddPlaceholder({
     ...(targetPage ? { pdfPage: targetPage } : { pdfDoc }),
     ...(widgetRect ? { widgetRect } : {}),
-    reason: String(opts.reason || 'Digitally authorised document').slice(0, 120),
-    contactInfo: String(opts.contactInfo || '').slice(0, 120),
+    reason: String(opts.reason || 'Digitally signed document').slice(0, 120),
+    contactInfo: String(opts.contactInfo || meta.subjectEmail || '').slice(0, 120),
     name: String(opts.name || meta.subjectCN || 'Authorised Signatory').slice(0, 120),
-    location: String(opts.location || 'India').slice(0, 120),
+    location: String(effectiveLocation).slice(0, 120),
     signatureLength: 16384,
   });
 
@@ -112,6 +130,8 @@ export async function signPdfBufferWithPfx(pdfBuf, pfxBuf, password = '', opts =
     signedBuf,
     signer: meta.subjectCN,
     issuer: meta.issuerCN,
+    location: effectiveLocation,
+    serialNumber: meta.serialNumber,
     validTo: meta.validTo,
     isExpired: meta.isExpired,
   };

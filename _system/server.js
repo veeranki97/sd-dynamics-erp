@@ -1100,6 +1100,72 @@ app.post('/api/bills', (req, res) => {
   const payCheck = validateBillPayments(bill);
   if (!payCheck.ok) return res.status(400).json({ error: payCheck.error, code: 'payment-exceeds-invoice' });
 
+  // Server-side Credit Note ceiling: prevent cumulative active CNs from exceeding linked Tax Invoice total
+  {
+    const cnType = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+    const cnStatus = String(bill.status || '').toLowerCase();
+    const cnRef = String(
+      bill.data?.details?.originalInvoiceNumber
+      || bill.data?.details?.originalInvoiceRef
+      || bill.data?.details?.againstInvoice
+      || bill.originalInvoiceNumber
+      || bill.originalInvoiceRef
+      || bill.againstInvoice
+      || ''
+    ).trim();
+    if (/credit/.test(cnType) && cnStatus !== 'cancelled' && cnStatus !== 'canceled' && !bill.deleted && !bill.isDeleted && cnRef) {
+      try {
+        const companyBills = filterByActiveCompany(readAllFromDir('bills') || [], req);
+        const refLower = cnRef.toLowerCase();
+        const parentBill = companyBills.find((b) =>
+          b && !b.deleted && !b.isDeleted && !b.is_deleted
+          && !/^(cancelled|canceled)$/i.test(String(b.status || ''))
+          && !/credit/i.test(String(b.invoiceType || b.data?.invoiceType || ''))
+          && (
+            String(b.invoiceNumber || '').trim().toLowerCase() === refLower
+            || String(b.id || '').trim().toLowerCase() === refLower
+          )
+        );
+        if (parentBill) {
+          const parentNum = String(parentBill.invoiceNumber || '').trim().toLowerCase();
+          const parentId = String(parentBill.id || '').trim().toLowerCase();
+          const parentTotal = Math.round((Number(parentBill.totalAmount ?? parentBill.data?.totals?.total ?? parentBill.data?.totals?.grandTotal) || 0) * 100) / 100;
+          const selfId = String(bill.id || '').trim();
+          const alreadyCredited = companyBills.reduce((sum, b) => {
+            if (!b || b.deleted || b.isDeleted || b.is_deleted) return sum;
+            if (String(b.id || '').trim() === selfId) return sum;
+            if (/^(cancelled|canceled)$/i.test(String(b.status || ''))) return sum;
+            if (!/credit/i.test(String(b.invoiceType || b.data?.invoiceType || ''))) return sum;
+            const bRef = String(
+              b.data?.details?.originalInvoiceNumber
+              || b.data?.details?.originalInvoiceRef
+              || b.data?.details?.againstInvoice
+              || b.originalInvoiceNumber
+              || b.originalInvoiceRef
+              || b.againstInvoice
+              || ''
+            ).trim().toLowerCase();
+            if (!bRef || (bRef !== parentNum && bRef !== parentId)) return sum;
+            return sum + (Math.round((Number(b.totalAmount ?? b.data?.totals?.total ?? b.data?.totals?.grandTotal) || 0) * 100) / 100);
+          }, 0);
+          const cnTotal = Math.round((Number(bill.totalAmount ?? bill.data?.totals?.total ?? bill.data?.totals?.grandTotal) || 0) * 100) / 100;
+          if (parentTotal > 0 && (alreadyCredited + cnTotal) > (parentTotal + 1.00)) {
+            const remaining = Math.max(0, Math.round((parentTotal - alreadyCredited) * 100) / 100);
+            return res.status(400).json({
+              error: `Credit Note ₹${cnTotal.toFixed(2)} exceeds remaining creditable value ₹${remaining.toFixed(2)} on ${parentBill.invoiceNumber || cnRef} (Invoice: ₹${parentTotal.toFixed(2)}, Already credited: ₹${alreadyCredited.toFixed(2)}).`,
+              code: 'credit-note-exceeds-invoice',
+              parentTotal,
+              alreadyCredited,
+              remaining,
+            });
+          }
+        }
+      } catch (cnErr) {
+        console.warn('[bills] credit note ceiling check', cnErr.message);
+      }
+    }
+  }
+
   // Prefer store/SQLite when JSON mirror is off
   let beforeBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   if (!beforeBill && typeof sqliteGet === 'function' && isSqliteReady && isSqliteReady()) {
@@ -4314,6 +4380,13 @@ function buildPfxStatusPayload(meta) {
     enabled: encExists && cfg.enabled !== false,
     subjectCN: cfg.subjectCN || '',
     subjectO: cfg.subjectO || '',
+    subjectOU: cfg.subjectOU || '',
+    subjectL: cfg.subjectL || '',
+    subjectST: cfg.subjectST || '',
+    subjectC: cfg.subjectC || '',
+    subjectEmail: cfg.subjectEmail || '',
+    subjectSerial: cfg.subjectSerial || '',
+    certLocation: cfg.certLocation || [cfg.subjectL, cfg.subjectST, cfg.subjectC === 'IN' ? 'India' : cfg.subjectC].filter(Boolean).join(', '),
     issuerCN: cfg.issuerCN || '',
     serialNumber: cfg.serialNumber || '',
     validFrom: cfg.validFrom || '',
@@ -4354,6 +4427,13 @@ app.post('/api/pdf/pfx-upload', (req, res) => {
       enabled: true,
       subjectCN: info.subjectCN,
       subjectO: info.subjectO,
+      subjectOU: info.subjectOU,
+      subjectL: info.subjectL,
+      subjectST: info.subjectST,
+      subjectC: info.subjectC,
+      subjectEmail: info.subjectEmail,
+      subjectSerial: info.subjectSerial,
+      certLocation: info.certLocation,
       issuerCN: info.issuerCN,
       serialNumber: info.serialNumber,
       validFrom: info.validFrom,
@@ -4442,6 +4522,8 @@ app.post('/api/pdf/sign-pfx', async (req, res) => {
       signedBase64: out.signedBuf.toString('base64'),
       signer: out.signer,
       issuer: out.issuer,
+      location: out.location,
+      serialNumber: out.serialNumber,
       validTo: out.validTo,
       isExpired: out.isExpired,
     });
