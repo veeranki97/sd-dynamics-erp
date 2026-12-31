@@ -36,6 +36,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 [Files]
 ; App launcher & core files (excludes live user data so upgrades NEVER overwrite accounting data!)
 Source: "SD-Dynamics.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "webview2\*"; DestDir: "{app}\webview2"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\SD Dynamics - WINDOWS.hta"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\_system\server.js"; DestDir: "{app}\_system"; Flags: ignoreversion
 Source: "..\_system\app-icon.ico"; DestDir: "{app}\_system"; Flags: ignoreversion

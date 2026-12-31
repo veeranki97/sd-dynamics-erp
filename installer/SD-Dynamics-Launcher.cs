@@ -3,11 +3,14 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace SDDynamicsLauncher
 {
@@ -20,6 +23,22 @@ namespace SDDynamicsLauncher
             string sysDir = Path.Combine(baseDir, "_system");
             string serverJs = Path.Combine(sysDir, "server.js");
             string portFile = Path.Combine(sysDir, "data", "port.txt");
+            string wv2Dir = Path.Combine(baseDir, "webview2");
+
+            // Load WebView2 managed assemblies from <app>\webview2\ (keeps root folder clean)
+            AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs args)
+            {
+                try
+                {
+                    string shortName = new AssemblyName(args.Name).Name;
+                    string candidate = Path.Combine(wv2Dir, shortName + ".dll");
+                    if (File.Exists(candidate)) return Assembly.LoadFrom(candidate);
+                    string rootCandidate = Path.Combine(baseDir, shortName + ".dll");
+                    if (File.Exists(rootCandidate)) return Assembly.LoadFrom(rootCandidate);
+                }
+                catch { }
+                return null;
+            };
 
             if (!File.Exists(serverJs))
             {
@@ -32,23 +51,37 @@ namespace SDDynamicsLauncher
                 return;
             }
 
-            string mutexName = "Local\\SDDynamicsTray_" + ShortHash(baseDir.ToLowerInvariant());
+            string idHash = ShortHash(baseDir.ToLowerInvariant());
+            string mutexName = "Local\\SDDynamicsTray_" + idHash;
+            string showEventName = "Local\\SDDynamicsShow_" + idHash;
+
             bool createdNew = false;
             using (var mutex = new Mutex(true, mutexName, out createdNew))
             {
                 if (!createdNew)
                 {
-                    // Already running in tray: just reopen the app window on the active port
+                    // Signal existing tray instance to bring the native WebView2 window to front
+                    try
+                    {
+                        EventWaitHandle showEvt;
+                        if (EventWaitHandle.TryOpenExisting(showEventName, out showEvt))
+                        {
+                            using (showEvt) { showEvt.Set(); }
+                            return;
+                        }
+                    }
+                    catch { }
+
                     int existingPort = ReadPort(portFile, 47371);
                     if (!IsHealthy(existingPort) && existingPort != 47371 && IsHealthy(47371))
                         existingPort = 47371;
-                    OpenAppWindow("http://127.0.0.1:" + existingPort);
+                    OpenBrowserFallback("http://127.0.0.1:" + existingPort);
                     return;
                 }
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new TrayAppContext(baseDir, sysDir, serverJs, portFile));
+                Application.Run(new TrayAppContext(baseDir, sysDir, serverJs, portFile, wv2Dir, showEventName));
             }
         }
 
@@ -126,7 +159,6 @@ namespace SDDynamicsLauncher
             string appDir = AppDomain.CurrentDomain.BaseDirectory;
             string[] candidates = new[]
             {
-                // Prefer portable Node bundled beside the app (guarantees exact ABI match with better-sqlite3!)
                 Path.Combine(appDir, @"node\node.exe"),
                 Path.Combine(appDir, @"_system\portable-node\node.exe"),
                 @"C:\Program Files\nodejs\node.exe",
@@ -162,7 +194,24 @@ namespace SDDynamicsLauncher
             return null;
         }
 
-        internal static void OpenAppWindow(string url)
+        internal static bool IsWebView2Available(string wv2Dir)
+        {
+            try
+            {
+                string loader = Path.Combine(wv2Dir, "WebView2Loader.dll");
+                string core = Path.Combine(wv2Dir, "Microsoft.Web.WebView2.Core.dll");
+                string wf = Path.Combine(wv2Dir, "Microsoft.Web.WebView2.WinForms.dll");
+                if (!File.Exists(loader) || !File.Exists(core) || !File.Exists(wf)) return false;
+                string ver = CoreWebView2Environment.GetAvailableBrowserVersionString();
+                return !string.IsNullOrEmpty(ver);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static void OpenBrowserFallback(string url)
         {
             string[] browsers = new[]
             {
@@ -189,7 +238,194 @@ namespace SDDynamicsLauncher
                     catch { }
                 }
             }
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); } catch { }
+        }
+
+        internal static bool IsLocalAppUrl(string uriStr)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(uriStr)) return true;
+                if (uriStr.StartsWith("about:", StringComparison.OrdinalIgnoreCase)) return true;
+                if (uriStr.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)) return true;
+                if (uriStr.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return true;
+                Uri u;
+                if (!Uri.TryCreate(uriStr, UriKind.Absolute, out u)) return true;
+                if (u.Scheme != "http" && u.Scheme != "https") return false;
+                string h = (u.Host ?? "").ToLowerInvariant();
+                return h == "127.0.0.1" || h == "localhost";
+            }
+            catch
+            {
+                return true;
+            }
+        }
+    }
+
+    sealed class AppWindowForm : Form
+    {
+        private readonly WebView2 _webView;
+        private readonly string _userDataDir;
+        private readonly string _wv2Dir;
+        private readonly Action<string> _onFallback;
+        private string _pendingUrl;
+        private bool _ready;
+        private bool _initStarted;
+        public bool AllowClose;
+
+        public AppWindowForm(Icon icon, string userDataDir, string wv2Dir, string initialUrl, Action<string> onFallback)
+        {
+            _userDataDir = userDataDir;
+            _wv2Dir = wv2Dir;
+            _pendingUrl = initialUrl;
+            _onFallback = onFallback;
+            AllowClose = false;
+
+            Text = "SD Dynamics";
+            Icon = icon ?? SystemIcons.Application;
+            StartPosition = FormStartPosition.CenterScreen;
+            MinimumSize = new Size(960, 620);
+
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            int w = Math.Min(1380, Math.Max(980, area.Width - 80));
+            int h = Math.Min(860, Math.Max(640, area.Height - 60));
+            Size = new Size(w, h);
+            if (area.Width <= 1400 || area.Height <= 860)
+            {
+                WindowState = FormWindowState.Maximized;
+            }
+
+            BackColor = Color.FromArgb(248, 250, 252);
+            _webView = new WebView2();
+            _webView.Dock = DockStyle.Fill;
+            _webView.DefaultBackgroundColor = Color.FromArgb(248, 250, 252);
+            Controls.Add(_webView);
+
+            FormClosing += delegate(object s, FormClosingEventArgs e)
+            {
+                if (!AllowClose && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    Hide();
+                }
+            };
+
+            Load += delegate { InitWebViewAsync(); };
+        }
+
+        public void NavigateOrShow(string url)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(delegate { NavigateOrShow(url); }));
+                return;
+            }
+            if (!string.IsNullOrEmpty(url))
+            {
+                _pendingUrl = url;
+                if (_ready && _webView.CoreWebView2 != null)
+                {
+                    try { _webView.CoreWebView2.Navigate(url); } catch { }
+                }
+            }
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        private async void InitWebViewAsync()
+        {
+            if (_initStarted) return;
+            _initStarted = true;
+            try
+            {
+                try
+                {
+                    if (Directory.Exists(_wv2Dir))
+                    {
+                        CoreWebView2Environment.SetLoaderDllFolderPath(_wv2Dir);
+                    }
+                }
+                catch { }
+
+                try { Directory.CreateDirectory(_userDataDir); } catch { }
+
+                var env = await CoreWebView2Environment.CreateAsync(null, _userDataDir, null);
+                await _webView.EnsureCoreWebView2Async(env);
+
+                var core = _webView.CoreWebView2;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = true;
+                core.Settings.AreDevToolsEnabled = true;
+                core.Settings.IsZoomControlEnabled = true;
+
+                core.DocumentTitleChanged += delegate
+                {
+                    try
+                    {
+                        string t = core.DocumentTitle;
+                        Text = string.IsNullOrWhiteSpace(t) ? "SD Dynamics" : t;
+                    }
+                    catch { }
+                };
+
+                // Open external links (Google Cloud Console, WhatsApp Web, etc.) in default browser
+                core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+                {
+                    try
+                    {
+                        if (!Program.IsLocalAppUrl(e.Uri))
+                        {
+                            e.Handled = true;
+                            Process.Start(new ProcessStartInfo { FileName = e.Uri, UseShellExecute = true });
+                        }
+                        else if (!string.IsNullOrEmpty(e.Uri))
+                        {
+                            // Keep local popups (e.g., previews) in same desktop window
+                            e.Handled = true;
+                            core.Navigate(e.Uri);
+                        }
+                    }
+                    catch { }
+                };
+
+                core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs e)
+                {
+                    try
+                    {
+                        if (!Program.IsLocalAppUrl(e.Uri))
+                        {
+                            e.Cancel = true;
+                            Process.Start(new ProcessStartInfo { FileName = e.Uri, UseShellExecute = true });
+                        }
+                    }
+                    catch { }
+                };
+
+                _ready = true;
+                if (!string.IsNullOrEmpty(_pendingUrl))
+                {
+                    core.Navigate(_pendingUrl);
+                }
+            }
+            catch
+            {
+                AllowClose = true;
+                try { Close(); } catch { }
+                if (_onFallback != null) _onFallback(_pendingUrl);
+            }
+        }
+
+        public void ForceShutdown()
+        {
+            AllowClose = true;
+            try
+            {
+                if (_webView != null) _webView.Dispose();
+            }
+            catch { }
+            try { Close(); } catch { }
         }
     }
 
@@ -199,17 +435,31 @@ namespace SDDynamicsLauncher
         private readonly string _sysDir;
         private readonly string _serverJs;
         private readonly string _portFile;
+        private readonly string _wv2Dir;
+        private readonly string _userDataDir;
         private readonly NotifyIcon _tray;
+        private readonly Icon _appIcon;
+        private readonly EventWaitHandle _showEvent;
+        private readonly Control _uiMarshal;
+        private AppWindowForm _appForm;
+        private bool _useWebView2;
         private Process _serverProc;
         private int _port;
+        private volatile bool _exiting;
 
-        public TrayAppContext(string baseDir, string sysDir, string serverJs, string portFile)
+        public TrayAppContext(string baseDir, string sysDir, string serverJs, string portFile, string wv2Dir, string showEventName)
         {
             _baseDir = baseDir;
             _sysDir = sysDir;
             _serverJs = serverJs;
             _portFile = portFile;
+            _wv2Dir = wv2Dir;
+            _userDataDir = Path.Combine(_sysDir, "data", "webview2-profile");
             _port = Program.ReadPort(_portFile, 47371);
+
+            // Hidden control for reliable cross-thread UI invocation even before AppWindowForm exists
+            _uiMarshal = new Control();
+            IntPtr h = _uiMarshal.Handle;
 
             Icon icon = null;
             string icoPath = Path.Combine(_sysDir, "app-icon.ico");
@@ -219,6 +469,7 @@ namespace SDDynamicsLauncher
                 else icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             }
             catch { icon = SystemIcons.Application; }
+            _appIcon = icon ?? SystemIcons.Application;
 
             var menu = new ContextMenuStrip();
             string appVer = "";
@@ -228,7 +479,7 @@ namespace SDDynamicsLauncher
                 if (File.Exists(pkgPath))
                 {
                     string txt = File.ReadAllText(pkgPath);
-                    var m = System.Text.RegularExpressions.Regex.Match(txt, "\"version\"\\s*:\\s*\"([^\"]+)\"");
+                    var m = Regex.Match(txt, "\"version\"\\s*:\\s*\"([^\"]+)\"");
                     if (m.Success) appVer = m.Groups[1].Value;
                 }
             }
@@ -238,28 +489,32 @@ namespace SDDynamicsLauncher
 
             var openItem = new ToolStripMenuItem("Open SD Dynamics");
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-            openItem.Click += (s, e) => OpenApp();
+            openItem.Click += delegate { OpenApp(); };
+
+            var openBrowserItem = new ToolStripMenuItem("Open in browser");
+            openBrowserItem.Click += delegate { OpenInBrowser(); };
 
             var updateItem = new ToolStripMenuItem("Check for updates");
-            updateItem.Click += (s, e) => OpenAppUrl("/?view=controlpanel");
+            updateItem.Click += delegate { OpenAppUrl("/?view=controlpanel"); };
 
             var booksItem = new ToolStripMenuItem("Open books folder");
-            booksItem.Click += (s, e) => OpenBooksFolder();
+            booksItem.Click += delegate { OpenBooksFolder(); };
 
             var backupNowItem = new ToolStripMenuItem("Make a backup now");
-            backupNowItem.Click += (s, e) => TriggerBackupNow();
+            backupNowItem.Click += delegate { TriggerBackupNow(); };
 
             var backupsItem = new ToolStripMenuItem("Open Backups Folder");
-            backupsItem.Click += (s, e) => OpenBackups();
+            backupsItem.Click += delegate { OpenBackups(); };
 
             var restartItem = new ToolStripMenuItem("Restart Server");
-            restartItem.Click += (s, e) => RestartServer(true);
+            restartItem.Click += delegate { RestartServer(true); };
 
             var exitItem = new ToolStripMenuItem("Quit (stop the app)");
-            exitItem.Click += (s, e) => ExitApp();
+            exitItem.Click += delegate { ExitApp(); };
 
             menu.Items.Add(titleItem);
             menu.Items.Add(openItem);
+            menu.Items.Add(openBrowserItem);
             menu.Items.Add(updateItem);
             menu.Items.Add(booksItem);
             menu.Items.Add(backupNowItem);
@@ -270,15 +525,42 @@ namespace SDDynamicsLauncher
 
             _tray = new NotifyIcon
             {
-                Icon = icon ?? SystemIcons.Application,
-                Text = "SD Dynamics (Running)",
+                Icon = _appIcon,
+                Text = "SD Dynamics (Starting…)",
                 ContextMenuStrip = menu,
                 Visible = true
             };
-            _tray.DoubleClick += (s, e) => OpenApp();
+            _tray.DoubleClick += delegate { OpenApp(); };
+
+            // Detect WebView2 availability (falls back to Edge/Chrome --app mode if unavailable)
+            _useWebView2 = CheckWebView2Safe();
+
+            // Listen for second-launch signal to focus existing window
+            try
+            {
+                _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, showEventName);
+                var t = new Thread(delegate()
+                {
+                    while (!_exiting)
+                    {
+                        try
+                        {
+                            if (_showEvent.WaitOne(1000) && !_exiting)
+                            {
+                                _uiMarshal.BeginInvoke(new Action(delegate { OpenApp(); }));
+                            }
+                        }
+                        catch { }
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch { }
 
             if (!EnsureServerRunning(true))
             {
+                _exiting = true;
                 _tray.Visible = false;
                 _tray.Dispose();
                 Environment.Exit(0);
@@ -289,9 +571,27 @@ namespace SDDynamicsLauncher
             OpenApp();
             try
             {
-                _tray.ShowBalloonTip(2500, "SD Dynamics", "Running in the background on port " + _port + ". Right-click this tray icon to reopen, restart, or exit.", ToolTipIcon.Info);
+                string modeLabel = _useWebView2 ? "Desktop app window ready." : "Opened in browser mode.";
+                _tray.ShowBalloonTip(2200, "SD Dynamics", modeLabel + " Right-click this tray icon for backup, restart, or quit.", ToolTipIcon.Info);
             }
             catch { }
+        }
+
+        private bool CheckWebView2Safe()
+        {
+            try
+            {
+                if (Directory.Exists(_wv2Dir))
+                {
+                    string loader = Path.Combine(_wv2Dir, "WebView2Loader.dll");
+                    if (File.Exists(loader)) CoreWebView2Environment.SetLoaderDllFolderPath(_wv2Dir);
+                }
+                return Program.IsWebView2Available(_wv2Dir);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private bool EnsureServerRunning(bool showDialogs)
@@ -316,7 +616,6 @@ namespace SDDynamicsLauncher
 
             try
             {
-                // Pass full path to server.js so updaters can identify THIS instance accurately
                 var psi = new ProcessStartInfo
                 {
                     FileName = nodeExe,
@@ -367,14 +666,47 @@ namespace SDDynamicsLauncher
             OpenAppUrl("");
         }
 
+        private void OpenInBrowser()
+        {
+            _port = Program.ReadPort(_portFile, 47371);
+            if (!Program.IsHealthy(_port)) EnsureServerRunning(true);
+            Program.OpenBrowserFallback("http://127.0.0.1:" + _port);
+        }
+
         private void OpenAppUrl(string pathAndQuery)
         {
             _port = Program.ReadPort(_portFile, 47371);
-            if (!Program.IsHealthy(_port))
+            if (!Program.IsHealthy(_port)) EnsureServerRunning(true);
+            string url = "http://127.0.0.1:" + _port + (pathAndQuery ?? "");
+
+            if (_useWebView2)
             {
-                EnsureServerRunning(true);
+                try
+                {
+                    if (_appForm == null || _appForm.IsDisposed)
+                    {
+                        _appForm = new AppWindowForm(_appIcon, _userDataDir, _wv2Dir, url, delegate(string fallbackUrl)
+                        {
+                            _useWebView2 = false;
+                            _appForm = null;
+                            Program.OpenBrowserFallback(fallbackUrl);
+                        });
+                        _appForm.Show();
+                        _appForm.Activate();
+                    }
+                    else
+                    {
+                        _appForm.NavigateOrShow(url);
+                    }
+                    return;
+                }
+                catch
+                {
+                    _useWebView2 = false;
+                    _appForm = null;
+                }
             }
-            Program.OpenAppWindow("http://127.0.0.1:" + _port + (pathAndQuery ?? ""));
+            Program.OpenBrowserFallback(url);
         }
 
         private void OpenBooksFolder()
@@ -390,7 +722,7 @@ namespace SDDynamicsLauncher
 
         private void TriggerBackupNow()
         {
-            ThreadPool.QueueUserWorkItem(_ =>
+            ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
@@ -431,7 +763,6 @@ namespace SDDynamicsLauncher
             catch { }
             _serverProc = null;
 
-            // Also stop any node.exe running THIS exact server.js path (in case started before tray launched)
             try
             {
                 string escaped = _serverJs.Replace("'", "''");
@@ -455,6 +786,10 @@ namespace SDDynamicsLauncher
             Thread.Sleep(600);
             bool ok = EnsureServerRunning(false);
             _tray.Text = ok ? ("SD Dynamics — Running on port " + _port) : "SD Dynamics — Server stopped";
+            if (ok && _appForm != null && !_appForm.IsDisposed)
+            {
+                _appForm.NavigateOrShow("http://127.0.0.1:" + _port);
+            }
             if (notify)
             {
                 try
@@ -467,7 +802,11 @@ namespace SDDynamicsLauncher
 
         private void CloseAppWindows()
         {
-            // Close Edge/Chrome --app windows pointing at THIS port OR titled "SD Dynamics"
+            if (_appForm != null && !_appForm.IsDisposed)
+            {
+                try { _appForm.ForceShutdown(); } catch { }
+                _appForm = null;
+            }
             try
             {
                 string urlNeedle = "127.0.0.1:" + _port;
@@ -490,10 +829,14 @@ namespace SDDynamicsLauncher
 
         private void ExitApp()
         {
+            _exiting = true;
+            try { if (_showEvent != null) _showEvent.Set(); } catch { }
             CloseAppWindows();
             StopOwnServer();
             _tray.Visible = false;
             _tray.Dispose();
+            try { if (_showEvent != null) _showEvent.Dispose(); } catch { }
+            try { if (_uiMarshal != null) _uiMarshal.Dispose(); } catch { }
             ExitThread();
         }
     }

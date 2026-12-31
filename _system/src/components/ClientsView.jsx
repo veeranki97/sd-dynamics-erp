@@ -1211,7 +1211,34 @@ Regards`;
                           { label: 'Delete Client', danger: true, onClick: () => handleDeleteClient(savedClient.id) },
                         ]} />
                       ) : (
-                        <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }} onClick={() => openAddClient({ name: clientName })}>
+                        <button
+                          className="btn btn-secondary"
+                          style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+                          onClick={() => {
+                            const prefill = { name: clientName };
+                            for (const b of (clientBills || [])) {
+                              const bc = b?.data?.client || {};
+                              const fields = {
+                                address: bc.address || b.clientAddress || '',
+                                city: bc.city || b.clientCity || '',
+                                pin: bc.pin || bc.pincode || b.clientPin || '',
+                                state: bc.state || b.clientState || '',
+                                country: bc.country || b.clientCountry || '',
+                                gstin: bc.gstin || bc.GSTIN || b.clientGstin || '',
+                                pan: bc.pan || b.clientPan || '',
+                                phone: bc.phone || b.clientPhone || '',
+                                email: bc.email || b.clientEmail || '',
+                              };
+                              for (const [k, v] of Object.entries(fields)) {
+                                if (!prefill[k] && v) prefill[k] = String(v).trim();
+                              }
+                              if (!prefill.isSEZ && (bc.isSEZ || b.isSEZ)) prefill.isSEZ = true;
+                            }
+                            const g = String(prefill.gstin || '').replace(/[^0-9A-Z]/gi, '').toUpperCase();
+                            if (!prefill.pan && g.length === 15) prefill.pan = g.slice(2, 12);
+                            openAddClient(prefill);
+                          }}
+                        >
                           <Plus size={13} /> Save as Client
                         </button>
                       )}

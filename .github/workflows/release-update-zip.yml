@@ -79,6 +79,9 @@ jobs:
           if [ -f "installer/SD-Dynamics.exe" ]; then
             cp "installer/SD-Dynamics.exe" "$STAGE/"
           fi
+          if [ -d "installer/webview2" ]; then
+            cp -r "installer/webview2" "$STAGE/webview2"
+          fi
 
           cd "$STAGE" && zip -r "../$ZIP_NAME" . && cd ..
           ls -lh "$ZIP_NAME"

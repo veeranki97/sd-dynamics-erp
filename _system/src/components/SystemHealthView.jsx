@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Activity, RefreshCw, Server, Database, ShieldCheck } from 'lucide-react';
+import { Activity, RefreshCw, Server, Database, ShieldCheck, CheckCircle2, AlertTriangle, ClipboardCheck } from 'lucide-react';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
-import { getAllBills } from '../store';
+import { getAllBills, getAllReceipts, getAllJournals } from '../store';
+import { effectiveGlJournals, toPaise } from '../utils/glPosting';
 
 export default function SystemHealthView() {
   const [data, setData] = useState(null);
@@ -13,6 +14,89 @@ export default function SystemHealthView() {
   const [shaInput, setShaInput] = useState('');
   const [shaResult, setShaResult] = useState(null);
   const [verifyingSha, setVerifyingSha] = useState(false);
+  const [booksReport, setBooksReport] = useState(null);
+  const [checkingBooks, setCheckingBooks] = useState(false);
+
+  const runCheckMyBooks = async () => {
+    setCheckingBooks(true);
+    try {
+      const [bills, receipts, journals] = await Promise.all([
+        getAllBills().catch(() => []),
+        getAllReceipts().catch(() => []),
+        getAllJournals().catch(() => []),
+      ]);
+      const activeJournals = effectiveGlJournals(journals || []);
+      const failedGlBills = (bills || []).filter((b) =>
+        b && !b.deleted && !b.isDeleted && String(b.glStatus || '').toLowerCase() === 'failed'
+      );
+      const unbalanced = [];
+      for (const j of activeJournals) {
+        let dr = 0; let cr = 0;
+        for (const e of (j.entries || [])) {
+          dr += toPaise(e.debit);
+          cr += toPaise(e.credit);
+        }
+        if (dr !== cr) {
+          unbalanced.push({
+            id: j.id,
+            date: j.date || '',
+            ref: j.refLabel || j.invoiceNumber || j.receiptNumber || j.narration || j.id,
+            diff: ((dr - cr) / 100).toFixed(2),
+          });
+        }
+      }
+      const reversedKeys = new Set();
+      (receipts || []).forEach((r) => {
+        if (!r || !(r.isReversed || String(r.status || '').toLowerCase() === 'reversed')) return;
+        [r.id, r.receiptNumber, r.receiptNo].forEach((k) => {
+          const s = String(k || '').trim();
+          if (s) reversedKeys.add(s);
+        });
+      });
+      const strayReversedCash = [];
+      if (reversedKeys.size > 0) {
+        for (const j of activeJournals) {
+          const refs = [j.sourceId, j.refId, j.refLabel, j.receiptNumber, j.receiptNo]
+            .map((x) => String(x || '').trim()).filter(Boolean);
+          if (!refs.some((k) => reversedKeys.has(k))) continue;
+          const hasCash = (j.entries || []).some((e) => {
+            const code = String(e.accountCode || '').trim();
+            const id = String(e.accountId || '').trim();
+            const name = String(e.account || '').trim();
+            return code === '1100' || code === '1210' || id === 'acc_1100' || id === 'acc_1210' || /^(1100|1210)\s*[—-]/i.test(name);
+          });
+          if (hasCash) {
+            strayReversedCash.push({ id: j.id, date: j.date || '', ref: j.refLabel || j.receiptNumber || j.id });
+          }
+        }
+      }
+      const seenInv = new Map();
+      const dupInvNums = [];
+      for (const b of (bills || [])) {
+        if (!b || b.deleted || b.isDeleted || /^(cancelled|canceled)$/i.test(String(b.status || ''))) continue;
+        const num = String(b.invoiceNumber || '').trim().toLowerCase();
+        if (!num) continue;
+        if (seenInv.has(num)) dupInvNums.push({ num: b.invoiceNumber, ids: [seenInv.get(num), b.id] });
+        else seenInv.set(num, b.id);
+      }
+      const totalIssues = failedGlBills.length + unbalanced.length + strayReversedCash.length + dupInvNums.length;
+      setBooksReport({
+        checkedAt: new Date().toLocaleTimeString('en-IN'),
+        counts: { bills: (bills || []).length, receipts: (receipts || []).length, activeJournals: activeJournals.length },
+        failedGlBills,
+        unbalanced,
+        strayReversedCash,
+        dupInvNums,
+        totalIssues,
+      });
+      if (totalIssues === 0) toast.success('Check My Books: All accounting checks passed');
+      else toast.warning(`Check My Books found ${totalIssues} item(s) to review`);
+    } catch (e) {
+      toast.error(e?.message || 'Check My Books failed');
+    } finally {
+      setCheckingBooks(false);
+    }
+  };
 
   const verifySha256 = async () => {
     const q = shaInput.trim().toLowerCase();
@@ -211,6 +295,70 @@ export default function SystemHealthView() {
           JSON files stay on disk while mirror is ON. For SQLite-only later, start the server with{' '}
           <code>SD_JSON_MIRROR=0</code>.
         </p>
+      </div>
+
+      {/* One-Click "Check My Books" Hygiene Scanner */}
+      <div className="glass-panel" style={{ padding: '14px 16px', marginBottom: 16, borderRadius: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ClipboardCheck size={17} style={{ color: 'var(--primary, #2563eb)' }} />
+            <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>Check My Books (Read-only Hygiene Scan)</h3>
+          </div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={runCheckMyBooks} disabled={checkingBooks}>
+            {checkingBooks ? 'Scanning…' : 'Run Check'}
+          </button>
+        </div>
+        <p style={{ margin: '0 0 8px', fontSize: 12.5, color: 'var(--text-muted)' }}>
+          Scans active bills, receipts, and GL journals for failed GL postings, unbalanced entries, duplicate invoice numbers, or reversed receipts still affecting Cash Book.
+        </p>
+        {booksReport && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+            <div style={{
+              padding: '8px 12px', borderRadius: 8, fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+              background: booksReport.totalIssues === 0 ? 'rgba(16,185,129,0.12)' : 'rgba(245,158,11,0.12)',
+              color: booksReport.totalIssues === 0 ? '#047857' : '#92400e',
+              border: `1px solid ${booksReport.totalIssues === 0 ? 'rgba(16,185,129,0.35)' : 'rgba(245,158,11,0.4)'}`,
+            }}>
+              {booksReport.totalIssues === 0 ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+              <strong>
+                {booksReport.totalIssues === 0
+                  ? 'All checks passed — books look clean.'
+                  : `${booksReport.totalIssues} issue(s) need attention.`}
+              </strong>
+              <span style={{ marginLeft: 'auto', fontSize: 11.5, opacity: 0.85 }}>
+                Scanned {booksReport.counts.bills} bills · {booksReport.counts.receipts} receipts · {booksReport.counts.activeJournals} active journals ({booksReport.checkedAt})
+              </span>
+            </div>
+            {booksReport.totalIssues > 0 && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, fontSize: 12 }}>
+                {booksReport.failedGlBills.length > 0 && (
+                  <div style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #fecaca', background: '#fef2f2', color: '#991b1b' }}>
+                    <strong>Failed GL postings ({booksReport.failedGlBills.length})</strong>
+                    <div>{booksReport.failedGlBills.slice(0, 5).map(b => b.invoiceNumber || b.id).join(', ')}</div>
+                  </div>
+                )}
+                {booksReport.unbalanced.length > 0 && (
+                  <div style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #fecaca', background: '#fef2f2', color: '#991b1b' }}>
+                    <strong>Unbalanced journals ({booksReport.unbalanced.length})</strong>
+                    <div>{booksReport.unbalanced.slice(0, 5).map(j => `${j.ref} (Δ₹${j.diff})`).join(', ')}</div>
+                  </div>
+                )}
+                {booksReport.strayReversedCash.length > 0 && (
+                  <div style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #fde68a', background: '#fffbeb', color: '#92400e' }}>
+                    <strong>Reversed receipts still on Cash Book ({booksReport.strayReversedCash.length})</strong>
+                    <div>{booksReport.strayReversedCash.slice(0, 5).map(j => j.ref).join(', ')}</div>
+                  </div>
+                )}
+                {booksReport.dupInvNums.length > 0 && (
+                  <div style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #fde68a', background: '#fffbeb', color: '#92400e' }}>
+                    <strong>Duplicate invoice numbers ({booksReport.dupInvNums.length})</strong>
+                    <div>{booksReport.dupInvNums.slice(0, 5).map(d => d.num).join(', ')}</div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* SHA-256 Invoice Authenticity Verifier */}

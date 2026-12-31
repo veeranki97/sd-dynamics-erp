@@ -5197,8 +5197,57 @@ html:not([data-theme="dark"]) .mobile-topbar-btn,
   box-shadow: 0 1px 0 rgba(0,0,0,0.08);
 }
 :root[data-theme="dark"] .invoice-list-scroll .invoice-list-table thead th,
-:root[data-theme="dark"] .invoice-list-panel .data-table thead th {
+.invoice-list-panel .data-table thead th {
   background: var(--surface, #151F32) !important;
+}
+
+/* Keep horizontal scrollbar visible inside viewport + pin Actions column on right */
+.invoice-list-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.55) transparent;
+}
+.invoice-list-scroll::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+.invoice-list-scroll::-webkit-scrollbar-track {
+  background: rgba(148, 163, 184, 0.12);
+  border-radius: 6px;
+}
+.invoice-list-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.55);
+  border-radius: 6px;
+}
+.invoice-list-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.78);
+}
+.invoice-list-scroll .invoice-list-table th,
+.invoice-list-scroll .invoice-list-table td {
+  padding-left: 0.55rem;
+  padding-right: 0.55rem;
+}
+.invoice-list-scroll .invoice-list-table .sticky-actions-col {
+  position: sticky;
+  right: 0;
+  z-index: 4;
+  background: var(--surface, #ffffff);
+  box-shadow: -6px 0 10px -6px rgba(15, 23, 42, 0.14);
+  white-space: nowrap;
+}
+.invoice-list-scroll .invoice-list-table thead .sticky-actions-col {
+  z-index: 8;
+  background: var(--surface, #ffffff) !important;
+}
+.invoice-list-scroll .invoice-list-table tbody tr:hover .sticky-actions-col {
+  background: var(--bg-subtle, #f8fafc);
+}
+:root[data-theme="dark"] .invoice-list-scroll .invoice-list-table .sticky-actions-col,
+:root[data-theme="dark"] .invoice-list-scroll .invoice-list-table thead .sticky-actions-col {
+  background: var(--surface, #151F32) !important;
+  box-shadow: -6px 0 10px -6px rgba(0, 0, 0, 0.45);
+}
+:root[data-theme="dark"] .invoice-list-scroll .invoice-list-table tbody tr:hover .sticky-actions-col {
+  background: #1e293b !important;
 }
 
 /* === SD MERGED PATCH CSS (do not add parallel ux-*.css files) === */

@@ -25,7 +25,7 @@ import { runWorkflowRules } from './WorkflowRulesView';
 import { billsToSdCsv, downloadSdExport } from '../utils/sdExport';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { buildVectorInvoicePdf, getPrintSettings } from '../utils/printSettings';
-import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
+import { saveJsPdfWithOptionalPfx, getActivePfxInfoFor } from '../utils/pfxSign';
 import ShareDocumentModal from './ShareDocumentModal';
 
 // v1.10.13 — `bg` values switched from opaque tints (#fffbeb / #f5f3ff /
@@ -1553,19 +1553,22 @@ const openPaymentModal = (bill) => {
       ...(data.invoiceOptions || {}),
       paidAmount: Number(targetBill?.paidAmount ?? data.paidAmount ?? 0) || 0,
     };
+    const invType = data.invoiceType || targetBill.invoiceType || 'tax-invoice';
+    const activePfxInfo = await getActivePfxInfoFor(invType);
     return buildVectorInvoicePdf({
       profile: { ...(profile || {}), ...(data.profile || {}) },
       client: data.client || { name: targetBill.clientName },
       details: data.details || { invoiceNumber: targetBill.invoiceNumber },
       items: data.items || [],
       totals: data.totals || { total: targetBill.totalAmount, grandTotal: targetBill.totalAmount },
-      invoiceType: data.invoiceType || targetBill.invoiceType || 'tax-invoice',
+      invoiceType: invType,
       customTerms: data.customTerms,
       customNotes: data.customNotes,
       extraSections: data.extraSections || [],
       invoiceOptions: opts,
       printSettings: ps,
       doc,
+      pfxInfo: activePfxInfo,
     });
   };
 
@@ -2415,7 +2418,7 @@ const openPaymentModal = (bill) => {
             {bills.length === 0 && <button className="btn btn-primary" onClick={onNew}><Plus size={18} /> Create Invoice</button>}
           </div>
         ) : (
-          <div className="table-scroll invoice-list-scroll" style={{ maxHeight: 'max(320px, calc(100vh - 235px))', overflow: 'auto', position: 'relative' }}>
+          <div className="table-scroll invoice-list-scroll" style={{ maxHeight: 'max(280px, calc(100vh - 305px))', overflow: 'auto', position: 'relative' }}>
             <table className="data-table invoice-dense-table invoice-list-table" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
               <thead style={{ position: 'sticky', top: 0, zIndex: 6, background: 'var(--surface, #fff)', boxShadow: '0 1px 0 rgba(0,0,0,0.08)' }}>
                 <tr>
@@ -2438,7 +2441,7 @@ const openPaymentModal = (bill) => {
                   {visibleColumns.printed && <th>Printed</th>}
                   {visibleColumns.paid !== false && <th>Paid</th>}
                   {visibleColumns.status && <th>Status</th>}
-                  {visibleColumns.actions && <th>Actions</th>}
+                  {visibleColumns.actions && <th className="sticky-actions-col">Actions</th>}
                 </tr>
               </thead>
               <tbody>
@@ -2641,7 +2644,7 @@ const openPaymentModal = (bill) => {
                           );
                         })()}
                       </td>}
-                      {visibleColumns.actions && <td>
+                      {visibleColumns.actions && <td className="sticky-actions-col">
                         
                         <div className="inv-action-strip" style={{ display: 'inline-flex', gap: 4, alignItems: 'center', marginRight: 6, flexWrap: 'wrap' }}>
                           <button type="button" className="icon-btn" title="Email" aria-label="Email"

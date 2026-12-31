@@ -10,7 +10,7 @@ import { planBulkAllocation } from '../utils/bulkPayment';
 import UnassignedBanner from './UnassignedBanner';
 import { toast } from './Toast';
 import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
-import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
+import { saveJsPdfWithOptionalPfx, getActivePfxInfoFor } from '../utils/pfxSign';
 import { confirmAction, promptAction } from './ConfirmModal';
 import { useUnsavedGuard } from './UnsavedGuardModal';
 import PageHeader from './PageHeader';
@@ -468,6 +468,7 @@ export default function ReceiptVoucher() {
         doc.text(doc.splitTextToSize(safeTxt(receipt.note), usableW * 0.52), mx, y + 24.5);
       }
 
+      const pfxInfo = await getActivePfxInfoFor('receipt');
       drawUniversalSignatureBox(doc, {
         profile: prof,
         ps,
@@ -477,6 +478,7 @@ export default function ReceiptVoucher() {
         docNumber: rcpNo,
         showStamp: true,
         stampLeftMinX: pageW / 2,
+        pfxInfo,
       });
 
       // 6) Universal Footer

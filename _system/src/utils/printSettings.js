@@ -2561,7 +2561,7 @@ export function cleanPdfText(value) {
     .trim();
 }
 
-export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, printSettings = null }) {
+export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, printSettings = null, pfxInfo = null }) {
   const { jsPDF } = await import('jspdf');
   const ps = printSettings || getPrintSettings();
   const safePo = po || {};
@@ -2955,6 +2955,7 @@ export async function buildVectorPurchaseOrderPdf({ po = {}, profile = {}, print
       fontFam,
       showStamp: true,
       stampLeftMinX: fMid + 3,
+      pfxInfo,
     });
   }
 

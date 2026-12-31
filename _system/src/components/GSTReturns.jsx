@@ -6,6 +6,7 @@ import { parseGstr2bCsv, csvRowsTo2bData } from '../utils/gstr2bCsv';
 import { parseGstPortalSpreadsheet } from '../utils/excelImport';
 import { formatCurrency, INVOICE_TYPES, calculateLineItemTax, getStateCode, formatDateGST, getUnitUQC, getFYOptions, belongsToProfile, toCsvLine, splitIntraStateTax, isValidGstDocumentNumber, GST_DOC_NUMBER } from '../utils';
 import { toast } from './Toast';
+import { confirmAction } from './ConfirmModal';
 import HelpButton from './HelpButton';
 import PageHeader from './PageHeader';
 
@@ -1226,7 +1227,41 @@ export default function GSTReturns() {
     toast('Document Summary CSV downloaded', 'success');
   };
 
-  const exportGSTR3B = () => {
+  const checkGstr3bParity = () => {
+    const hsnTaxableTotal = hsnRows.reduce((s, r) => s + (Number(r.taxable) || 0), 0);
+    const hsnTaxTotal = hsnRows.reduce((s, r) => s + (Number(r.totalTax) || 0), 0);
+    const rawNetTaxable = b2bTotals.taxable + b2cTotals.taxable + dnTotals.taxable - cnTotals.taxable;
+    const expected3bTaxable = Math.max(0, rawNetTaxable);
+    const grandTaxTotal = grandTotals.cgst + grandTotals.sgst + grandTotals.igst + (grandTotals.cess || 0);
+    const diff3bFormula = Math.abs(grandTotals.taxable - expected3bTaxable);
+    const diffHsnTaxable = Math.abs(grandTotals.taxable - hsnTaxableTotal);
+    const diffHsnTax = Math.abs(grandTaxTotal - hsnTaxTotal);
+    const negativeNet = rawNetTaxable < -1;
+    const issues = [];
+    if (diff3bFormula > 1) issues.push(`3.1(a) vs (B2B + B2C + DN − CN) variance: ${formatCurrency(diff3bFormula)}`);
+    if (diffHsnTaxable > 1) issues.push(`3.1(a) vs HSN taxable variance: ${formatCurrency(diffHsnTaxable)}`);
+    if (diffHsnTax > 1) issues.push(`3.1(a) vs HSN tax variance: ${formatCurrency(diffHsnTax)}`);
+    if (negativeNet) issues.push(`Credit Notes exceed outward sales by ${formatCurrency(Math.abs(rawNetTaxable))} (3.1(a) clamped to ₹0)`);
+    return {
+      isReconciled: issues.length === 0,
+      issues,
+      maxDiff: Math.max(diff3bFormula, diffHsnTaxable, diffHsnTax),
+    };
+  };
+
+  const confirmExportIfMismatch = async (formatLabel) => {
+    const parity = checkGstr3bParity();
+    if (parity.isReconciled) return true;
+    return await confirmAction({
+      title: `GSTR-3B ${formatLabel} mismatch detected`,
+      message: `Before uploading to the GST portal, review these variances:\n• ${parity.issues.join('\n• ')}\n\nExport anyway?`,
+      confirmLabel: 'Export anyway',
+      tone: 'warning',
+    });
+  };
+
+  const exportGSTR3B = async () => {
+    if (!(await confirmExportIfMismatch('CSV'))) return;
     downloadCSV('GSTR3B_Summary.csv', ['Description', 'Taxable Value', 'IGST', 'CGST', 'SGST', 'Total'], [
       ['3.1(a) Outward taxable supplies', grandTotals.taxable.toFixed(2), grandTotals.igst.toFixed(2), grandTotals.cgst.toFixed(2), grandTotals.sgst.toFixed(2), (grandTotals.igst + grandTotals.cgst + grandTotals.sgst).toFixed(2)],
       ['4(A) ITC Available', '', itcFromExpenses.igst.toFixed(2), itcFromExpenses.cgst.toFixed(2), itcFromExpenses.sgst.toFixed(2), (itcFromExpenses.igst + itcFromExpenses.cgst + itcFromExpenses.sgst).toFixed(2)],
@@ -1282,11 +1317,12 @@ export default function GSTReturns() {
   // ========== GSTR-3B JSON Export (GSTN offline tool format, schema v1.7) ==========
   // Matches the schema accepted by https://services.gst.gov.in/services/auth/dashboard
   // Upload via: GST portal → Returns → GSTR-3B → Prepare Offline → Upload JSON
-  const exportGSTR3BJSON = () => {
+  const exportGSTR3BJSON = async () => {
     if (filteredBills.length === 0 && filteredExpenses.length === 0) {
       toast('No data to export for this period', 'warning');
       return;
     }
+    if (!(await confirmExportIfMismatch('JSON'))) return;
     const gstin = profile.gstin || '';
     const ret_period = getReturnPeriod();
 
@@ -1751,7 +1787,23 @@ export default function GSTReturns() {
       {/* Compact summary + tabs in one row */}
       <div style={{ display: 'flex', gap: '1rem', alignItems: 'stretch', marginBottom: '1rem', flexWrap: 'wrap' }}>
         <div className="glass-panel" style={{ padding: '0.75rem 1rem', flex: 1, minWidth: '200px', display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
-          <div><p className="stat-label" style={{ margin: 0, fontSize: '0.7rem' }}>Invoices</p><strong style={{ fontSize: '1.25rem' }}>{filteredBills.length}</strong></div>
+          <div>
+            <p className="stat-label" style={{ margin: 0, fontSize: '0.7rem' }}>Invoices</p>
+            {(() => {
+              const activeCount = filteredBills.filter(b => !isCancelledBill(b)).length;
+              const cancelCount = filteredBills.length - activeCount;
+              return (
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 5 }}>
+                  <strong style={{ fontSize: '1.25rem' }}>{activeCount}</strong>
+                  {cancelCount > 0 && (
+                    <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }} title="Cancelled GST document(s) excluded from sales/tax totals">
+                      ({cancelCount} cancelled)
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
           <div style={{ width: '1px', height: '2rem', background: 'var(--border)' }} />
           <div><p className="stat-label" style={{ margin: 0, fontSize: '0.7rem' }}>Taxable</p><strong style={{ fontSize: '1rem' }}>{formatCurrency(grandTotals.taxable)}</strong></div>
           <div style={{ width: '1px', height: '2rem', background: 'var(--border)' }} />

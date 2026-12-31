@@ -18,7 +18,7 @@ import {
 import { emptyWOItem, calcItemAmount, resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
 import { formatCurrency, getFYOptions } from '../utils';
 import { toast } from './Toast';
-import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
+import { saveJsPdfWithOptionalPfx, getActivePfxInfoFor } from '../utils/pfxSign';
 import ActionMenu from './ActionMenu';
 import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate } from '../utils/openMail';
 import { getHsnMaster, getUnitMaster } from '../utils/masterData';
@@ -147,7 +147,8 @@ async function downloadVectorPO(po, profile, clientsList) {
   };
 
   try {
-    const doc = await buildVectorPurchaseOrderPdf({ po: enrichedPo, profile: profile || {}, printSettings: getPrintSettings() });
+    const pfxInfo = await getActivePfxInfoFor('purchaseOrder');
+    const doc = await buildVectorPurchaseOrderPdf({ po: enrichedPo, profile: profile || {}, printSettings: getPrintSettings(), pfxInfo });
     if (!doc || typeof doc.save !== 'function') throw new Error('PDF engine returned no document');
     const fileName = `${String(po.poNumber || po.id || 'PO').replace(/[/\\:*?"<>|]+/g, '-')}.pdf`;
     await saveJsPdfWithOptionalPfx(doc, fileName, 'purchaseOrder', {

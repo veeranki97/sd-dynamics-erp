@@ -2329,9 +2329,22 @@ const validateForSave = useCallback(() => {
     );
   };
 
-  // Open modal to add new client (pre-fill from current invoice fields)
+  // Open modal to add new client (pre-fill ALL fields from current invoice)
   const openAddClientModal = () => {
-    setModalClient({ name: client.name || '', address: client.address || '', city: client.city || '', pin: client.pin || '', state: client.state || '', gstin: client.gstin || '' });
+    const cleanG = String(client.gstin || '').replace(/[^0-9A-Z]/gi, '').toUpperCase();
+    setModalClient({
+      name: client.name || '',
+      address: client.address || '',
+      city: client.city || '',
+      pin: client.pin || '',
+      state: client.state || '',
+      country: client.country || profile?.country || '',
+      gstin: client.gstin || '',
+      pan: client.pan || (cleanG.length === 15 ? cleanG.slice(2, 12) : ''),
+      phone: client.phone || '',
+      email: client.email || '',
+      isSEZ: !!client.isSEZ,
+    });
     setIsEditingClient(false);
     setShowClientModal(true);
     setShowClientSuggestions(false);

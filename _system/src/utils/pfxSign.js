@@ -48,6 +48,12 @@ export async function getPfxStatusCached() {
   }
 }
 
+export async function getActivePfxInfoFor(docType) {
+  const status = await getPfxStatusCached();
+  const key = normalizePfxTargetKey(docType);
+  return (status?.configured && status?.enabled && status?.targets?.[key]) ? status : null;
+}
+
 export function normalizePfxTargetKey(rawType) {
   const s = String(rawType || '').toLowerCase();
   if (/quotation|quote|estimate/.test(s)) return 'quotation';

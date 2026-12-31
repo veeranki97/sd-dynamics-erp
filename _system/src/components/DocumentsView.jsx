@@ -3,7 +3,7 @@ import { FileText, Zap, Plus, Download, Trash2, Edit3, Save, X } from 'lucide-re
 import PageHeader from './PageHeader';
 import { getProfile, getAllClients, getAllWorkOrders, apiFetch } from '../store';
 import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
-import { saveJsPdfWithOptionalPfx } from '../utils/pfxSign';
+import { saveJsPdfWithOptionalPfx, getActivePfxInfoFor } from '../utils/pfxSign';
 import { confirmAction } from './ConfirmModal';
 import { toast } from './Toast';
 
@@ -187,6 +187,7 @@ async function downloadLetterPdf(docData, profile) {
   pdf.text(`Date: ${dStr}`, marginX, sigTopY + 18);
   if (docData.place) pdf.text(`Place: ${docData.place}`, marginX, sigTopY + 23);
 
+  const pfxInfo = await getActivePfxInfoFor('letter');
   drawUniversalSignatureBox(pdf, {
     profile,
     ps,
@@ -196,6 +197,7 @@ async function downloadLetterPdf(docData, profile) {
     docNumber: docData.refNumber || '',
     showStamp: true,
     stampLeftMinX: pageW / 2,
+    pfxInfo,
   });
 
   drawUniversalDocFooter(pdf, { label: 'Official Letter', pageW, marginX, profile });
@@ -287,8 +289,9 @@ async function downloadBdvPdf(docData, profile) {
   y += noteLines.length * 3.8 + 8;
 
   // 3-column Sign-Off Box (Tested By / Witnessed By / Verified By)
-  const boxH = 34;
-  const sigTop = Math.max(y, 232);
+  const bdvPfxInfo = await getActivePfxInfoFor('bdv');
+  const boxH = bdvPfxInfo ? 39 : 34;
+  const sigTop = Math.max(y, bdvPfxInfo ? 227 : 232);
   const cw3 = usableW / 3;
   pdf.setDrawColor(17, 24, 39); pdf.setLineWidth(0.28);
   pdf.rect(marginX, sigTop, usableW, boxH, 'S');
@@ -318,6 +321,20 @@ async function downloadBdvPdf(docData, profile) {
     }
     pdf.setFont('helvetica', 'normal'); pdf.setFontSize(6.7); pdf.setTextColor(71, 85, 105);
     pdf.text(c.role || '', x0, sigTop + 31);
+    if (c.isSelf && bdvPfxInfo?.subjectCN) {
+      pdf.setDrawColor(5, 150, 105); pdf.setLineWidth(0.32);
+      pdf.circle(x0 + 1.4, sigTop + 34.8, 1.2, 'S');
+      pdf.line(x0 + 0.85, sigTop + 34.8, x0 + 1.3, sigTop + 35.25);
+      pdf.line(x0 + 1.3, sigTop + 35.25, x0 + 2.05, sigTop + 34.3);
+      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(5.7); pdf.setTextColor(4, 120, 87);
+      pdf.text(`DIGITALLY SIGNED: ${bdvPfxInfo.subjectCN}`, x0 + 3.6, sigTop + 35.6);
+      pdf.__sdPfxSigRect = {
+        page: pdf.internal.getNumberOfPages(),
+        x: marginX, y: sigTop, w: cw3, h: boxH,
+        pageW: pdf.internal.pageSize.getWidth(),
+        pageH: pdf.internal.pageSize.getHeight(),
+      };
+    }
   });
 
   drawUniversalDocFooter(pdf, { label: 'Transformer Oil BDV Test Report', pageW, marginX, showJurisdiction: false });
