@@ -706,7 +706,18 @@ try {
     `total ${dash0.totalText} -> ${dash2.totalText}, count ${dash0.count} -> ${dash2.count}`);
 
   // ---- #64 item 2: Reports counted every company's expenses ----------------
-  const expenseCard = async () => { await reopenView('Reports'); return rupees(await cardValues('Expenses (ex. GST)')); };
+  // Raw fetch() posts bypass store.js's 10s GET cache; reload after each raw seed
+  // so ReportsView reads the freshly persisted disk state (not a cached snapshot).
+  const reloadQuiet = async () => {
+    await page.reload({ waitUntil: 'networkidle' });
+    await sleep(1800);
+    await dismissFirstRun(page);
+  };
+  const expenseCard = async () => {
+    await reloadQuiet();
+    await reopenView('Reports');
+    return rupees(await cardValues('Expenses (ex. GST)'));
+  };
   const expense = (id, description, amount, gstin, name) => ({ id, date: today, description, category: 'Other',
     amount, gstAmount: 0, gstPercent: 0, paymentMode: 'Cash', ownerGstin: gstin, ownerName: name });
   const rep0 = await expenseCard();
@@ -755,6 +766,7 @@ try {
 
   // ---- #61: an export is zero-rated (3.1(b)), not a home-state B2C sale ----
   const zeroRated = async () => {
+    await reloadQuiet();
     await reopenView('GST Returns');
     await ensureCurrentGstMonth();
     await page.evaluate(() => {
@@ -807,6 +819,8 @@ try {
   await page.getByRole('button', { name: /Add Expense/ }).first().click();
   await sleep(800);
   await page.locator('input[placeholder*="Site consumable materials"]').first().fill('SMOKE-EXP-UI');
+  // ExpenseTracker requires Invoice/Bill No or WO or receipt attachment on save.
+  await page.locator('input[placeholder="Supplier bill no."]').first().fill('SMOKE-REF-1');
   // Select first available cost center option
   await page.evaluate(() => {
     const sel = [...document.querySelectorAll('.modal-overlay select')]

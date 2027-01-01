@@ -9,7 +9,7 @@ const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
 const DashboardChartSettings = lazy(() => import('./components/DashboardChartSettings'));
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Home, FileText, Settings, Plus, Users, UserCheck, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Clock, Calculator, HardDrive, SlidersHorizontal, Menu, Pin, PinOff, ClipboardList, ShoppingBag, Banknote, Activity, History, HeartPulse, Database, ShieldCheck, Target, CheckSquare, Scale, Landmark, ScrollText, Truck, Layers } from 'lucide-react';
-import { getAllProfiles, getProfile, saveProfile, getEnabledModules, getAllBills, getBillById, getAllProducts, getStockAlertSettings, getAllClients } from './store';
+import { getAllProfiles, getProfile, saveProfile, invalidateApiCache, getEnabledModules, getAllBills, getBillById, getAllProducts, getStockAlertSettings, getAllClients } from './store';
 import { isModuleEnabled, getUpcomingFilings } from './utils';
 
 import Dashboard from './components/Dashboard';
@@ -461,7 +461,8 @@ function App() {
 
   // --- Computed Values & Memos ---
   const updateBannerVisible = updateInfo?.updateAvailable && localStorage.getItem('freegstbill_dismissedUpdate') !== updateInfo.latest;
-  const businessKey = String(profile?.id || profile?.profileId || profile?.gstin || profile?.businessName || 'default').trim().toUpperCase();
+  const realProfileId = profile?.profileId || (profile?.id && profile.id !== 'active_profile' ? profile.id : '');
+  const businessKey = [realProfileId, profile?.gstin, profile?.businessName].filter(Boolean).join('|').trim().toUpperCase() || 'DEFAULT';
   const sidebarExpanded = !sidebarCollapsed || sidebarHovered || navOpen;
 
   const notifSignatures = useMemo(() => ({
@@ -531,12 +532,14 @@ function App() {
       if (nextGstin) sessionStorage.setItem('sd_active_profile_gstin', nextGstin);
       else sessionStorage.removeItem('sd_active_profile_gstin');
     } catch { /* ignore */ }
-    // Purge Workbox API cache so stale data from previous company is never served
+    // Purge in-memory GET cache & Workbox API cache so stale data from previous company is never served
+    try { invalidateApiCache(); } catch { /* ignore */ }
     try {
       if (typeof caches !== 'undefined') await caches.delete('api-cache');
     } catch { /* ignore */ }
     await saveProfile(loaded);
     const nextProf = await getProfile().catch(() => loaded);
+    try { invalidateApiCache(); } catch { /* ignore */ }
     setProfile(nextProf || loaded);
     refreshProfiles();
     toast.success(`Switched to ${loaded.businessName || 'company'}`);
