@@ -796,8 +796,8 @@ try {
   check('#61 GST Returns flags the export for GSTR-1 Table 6A', zr1.notice);
 
   // ---- #64 item 1: an open screen must follow a company switch -------------
-  // Ensure at least one cost center exists before Expenses mounts (Cost Center is mandatory on save).
-  await api('/api/costcenters', { id: 'smoketest-cc', name: 'Smoke General', code: 'SMK' });
+  // Ensure a cost center exists under Smoke Alpha before switching into it (Cost Center is mandatory on save).
+  await api('/api/costcenters', { id: 'smoketest-cc', name: 'Smoke General', code: 'SMK', ownerGstin: TEST_GSTIN, ownerName: 'Smoke Alpha' });
   await reopenView('Expenses');
   const exp0 = await screenText();
   check('#64 Expenses shows only the selected company (sanity)',

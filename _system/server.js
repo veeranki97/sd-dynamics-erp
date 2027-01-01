@@ -817,8 +817,22 @@ function recordBelongsToActiveCompany(rec, req) {
 
 function stampActiveCompany(rec, req) {
   if (!rec || typeof rec !== 'object') return rec;
+  // Clean up any legacy sentinel tag before inspecting explicit ownership
+  if (rec.profileId === 'active_profile') delete rec.profileId;
+
+  // Respect explicit company identity passed on the record (e.g. multi-company seeds/imports/API posts)
+  const existing = getRecordCompanyTags(rec);
+  const existingRealId = existing.id && existing.id !== 'active_profile' ? existing.id : '';
+  if (existing.gstin || existingRealId) {
+    if (!rec.profileGstin && existing.gstin) rec.profileGstin = existing.gstin;
+    if (!rec.ownerGstin && existing.gstin) rec.ownerGstin = existing.gstin;
+    if (!rec.ownerName && existing.name) rec.ownerName = existing.name;
+    return rec;
+  }
+
   const active = getActiveCompanyProfile(req);
-  const pid = String(active.id || active.profileId || '').trim();
+  const rawPid = String(active.id || active.profileId || '').trim();
+  const pid = rawPid && rawPid !== 'active_profile' ? rawPid : '';
   const pgst = normCoGstin(active.gstin);
   const pname = String(active.businessName || '').trim();
   if (!rec.profileId && pid) rec.profileId = pid;
@@ -1411,7 +1425,7 @@ app.post('/api/bills', (req, res) => {
   if (String(bill.status || '').toLowerCase() === 'cancelled' && beforeBill) {
     bill = { ...beforeBill, ...bill, status: 'cancelled', cancelledAt: bill.cancelledAt || new Date().toISOString() };
   }
-  stampActiveCompany(bill);
+  stampActiveCompany(bill, req);
   // P0: Atomic SQLite transaction for bill save + CN parent sync + cancel GL reversal
   withSqliteTransaction(() => {
     writeJSON(filePath, bill);
@@ -1894,7 +1908,7 @@ app.post('/api/clients', (req, res) => {
       }
     }
   }
-  stampActiveCompany(client);
+  stampActiveCompany(client, req);
   writeJSON(filePath, client);
   res.json({ success: true, id: client.id });
 });
@@ -1958,7 +1972,7 @@ app.post('/api/products', (req, res) => {
     } catch (e) { /* new id */ }
   }
   if (!product.id) product.id = 'prod_' + Date.now();
-  stampActiveCompany(product);
+  stampActiveCompany(product, req);
   const filePath = path.join(DATA_DIR, 'products', safeFileName(product.id) + '.json');
   writeJSON(filePath, product);
   res.json({ success: true, id: product.id });
@@ -2002,7 +2016,7 @@ app.post('/api/expenses', (req, res) => {
     expense.expenseNumber = expense.expenseNumber || expense.voucherNo;
     expense.voucherNo = expense.voucherNo || expense.expenseNumber;
   }
-  stampActiveCompany(expense);
+  stampActiveCompany(expense, req);
   const filePath = path.join(DATA_DIR, 'expenses', safeFileName(expense.id) + '.json');
   writeJSON(filePath, expense);
   try { afterExpenseSaved(glCtx, expense); } catch (ge) { console.warn('[gl] afterExpenseSaved', ge.message); }
@@ -2029,7 +2043,7 @@ app.get('/api/recurring', (req, res) => {
 app.post('/api/recurring', (req, res) => {
   const item = req.body;
   if (!item.id) item.id = 'rec_' + Date.now();
-  stampActiveCompany(item);
+  stampActiveCompany(item, req);
   const filePath = path.join(DATA_DIR, 'recurring', safeFileName(item.id) + '.json');
   writeJSON(filePath, item);
   res.json({ success: true, id: item.id });
@@ -2122,7 +2136,7 @@ app.post('/api/receipts', (req, res) => {
   } else if (receipt.receiptNo && !receipt.receiptNumber) {
     receipt.receiptNumber = receipt.receiptNo;
   }
-  stampActiveCompany(receipt);
+  stampActiveCompany(receipt, req);
   const filePath = path.join(DATA_DIR, 'receipts', safeFileName(receipt.id) + '.json');
   writeJSON(filePath, receipt);
   let bill = null;
@@ -2417,7 +2431,7 @@ app.post('/api/purchases', (req, res) => {
       purchase.billNumber = seq;
     } catch { /* keep optional */ }
   }
-  stampActiveCompany(purchase);
+  stampActiveCompany(purchase, req);
   const filePath = path.join(DATA_DIR, 'purchases', safeFileName(purchase.id) + '.json');
   writeJSON(filePath, purchase);
   try { afterPurchaseSaved(glCtx, purchase); } catch (ge) { console.warn('[gl] afterPurchaseSaved', ge.message); }
@@ -2456,7 +2470,7 @@ app.post('/api/workorders', (req, res) => {
     }
     if (!wo.createdAt) wo.createdAt = new Date().toISOString();
     wo.updatedAt = new Date().toISOString();
-    stampActiveCompany(wo);
+    stampActiveCompany(wo, req);
     const dir = path.join(DATA_DIR, 'workorders');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const filePath = path.join(dir, safeFileName(wo.id) + '.json');
@@ -2606,7 +2620,7 @@ app.post('/api/journals', (req, res) => {
         id: j.id,
       });
     }
-    stampActiveCompany(j);
+    stampActiveCompany(j, req);
     writeJSON(dest, j);
     res.json({ success: true, id: j.id });
   } catch (e) {
@@ -2650,7 +2664,7 @@ app.post('/api/purchaseorders', (req, res) => {
     if (fs.existsSync(filePath) && !req.query.overwrite) {
       return res.status(409).json({ error: 'PO already exists' });
     }
-    stampActiveCompany(po);
+    stampActiveCompany(po, req);
     writeJSON(filePath, po);
     res.json({ success: true, id: po.id });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -2687,7 +2701,7 @@ app.post('/api/documents', (req, res) => {
     if (!doc.id) doc.id = 'doc_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
     if (!doc.createdAt) doc.createdAt = new Date().toISOString();
     doc.updatedAt = new Date().toISOString();
-    stampActiveCompany(doc);
+    stampActiveCompany(doc, req);
     const dir = path.join(DATA_DIR, 'documents');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     writeJSON(path.join(dir, safeFileName(doc.id) + '.json'), doc);
@@ -2715,7 +2729,7 @@ app.get('/api/costcenters', (req, res) => {
   try {
     const allList = readAllFromDir('costcenters');
     if (!allList.length) {
-      const root = stampActiveCompany({ id: 'cc_company', name: 'Company', parentId: null, active: true });
+      const root = stampActiveCompany({ id: 'cc_company', name: 'Company', parentId: null, active: true }, req);
       const dir = path.join(DATA_DIR, 'costcenters');
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       writeJSON(path.join(dir, 'cc_company.json'), root);
@@ -2728,7 +2742,7 @@ app.post('/api/costcenters', (req, res) => {
   try {
     const cc = req.body;
     if (!cc?.id || !cc?.name) return res.status(400).json({ error: 'id and name required' });
-    stampActiveCompany(cc);
+    stampActiveCompany(cc, req);
     const dir = path.join(DATA_DIR, 'costcenters');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     writeJSON(path.join(dir, safeFileName(cc.id) + '.json'), cc);
@@ -2808,7 +2822,7 @@ app.post('/api/budgets', (req, res) => {
     if (!b.id) {
       b.id = `bgt_${b.costCenterId}_${b.accountCode}_${b.fiscalYear}`.replace(/[^a-zA-Z0-9_-]/g, '_');
     }
-    stampActiveCompany(b);
+    stampActiveCompany(b, req);
     const dir = path.join(DATA_DIR, 'budgets');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     writeJSON(path.join(dir, safeFileName(b.id) + '.json'), b);
@@ -6022,7 +6036,7 @@ app.post('/api/activity-logs', (req, res) => {
       user: body.user || 'local',
       at: body.at || new Date().toISOString(),
       diff: body.diff || body.note || {},
-    });
+    }, req);
     const ts = String(entry.at).replace(/[:.]/g, '-');
     const safe = (s) => String(s || 'x').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40);
     const base = ts + '_' + safe(entry.entityType) + '_' + safe(entry.entityId);
@@ -6250,7 +6264,7 @@ app.post('/api/hrm/employees', (req, res) => {
   ['basic', 'hra', 'da', 'allowances'].forEach((k) => {
     if (emp[k] != null && emp[k] !== '') emp[k] = Number(emp[k]) || 0;
   });
-  stampActiveCompany(emp);
+  stampActiveCompany(emp, req);
   writeJSON(path.join(HRM_DIR, 'employees', safeFileName(emp.id) + '.json'), emp);
   hrmInvalidate('employees');
   res.json(emp);
@@ -6297,7 +6311,7 @@ app.post('/api/hrm/attendance', (req, res) => {
   if (!month || !year) return res.status(400).json({ error: 'month and year required' });
   const key = hrmPeriodKey(year, month, req);
   const payload = { month, year, rows: rows || [], updatedAt: new Date().toISOString() };
-  stampActiveCompany(payload);
+  stampActiveCompany(payload, req);
   writeJSON(path.join(HRM_DIR, 'attendance', safeFileName(key) + '.json'), payload);
   hrmInvalidate('attendance');
   res.json(payload);
@@ -6398,7 +6412,7 @@ app.post('/api/hrm/payroll/process', (req, res) => {
     month, year, locked: false, rows, warnings,
     processedAt: new Date().toISOString(),
   };
-  stampActiveCompany(payload);
+  stampActiveCompany(payload, req);
   const payrollFile = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
   const prevPayroll = fs.existsSync(payrollFile) ? readJSON(payrollFile, null) : null;
   if (prevPayroll && prevPayroll.locked) {
@@ -6457,7 +6471,7 @@ app.post('/api/hrm/payroll/lock', (req, res) => {
           entries,
           createdAt: new Date().toISOString(),
         };
-        stampActiveCompany(jnl);
+        stampActiveCompany(jnl, req);
         writeJSON(path.join(DATA_DIR, 'journals', safeFileName(jnlId) + '.json'), jnl);
         invalidateCache('journals');
         data.glJournalId = jnlId;
@@ -6467,7 +6481,7 @@ app.post('/api/hrm/payroll/lock', (req, res) => {
       console.warn('[hrm payroll GL]', ge.message);
     }
   }
-  stampActiveCompany(data);
+  stampActiveCompany(data, req);
   writeJSON(file, data);
   hrmInvalidate('payroll');
   res.json(data);
@@ -6537,7 +6551,7 @@ app.post('/api/hrm/leave', (req, res) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-  stampActiveCompany(row);
+  stampActiveCompany(row, req);
   writeJSON(path.join(HRM_DIR, 'leave', safeFileName(row.id) + '.json'), row);
   hrmInvalidate('leave');
   res.json(row);
