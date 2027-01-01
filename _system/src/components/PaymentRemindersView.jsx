@@ -1,4 +1,4 @@
-import { sendMailSmart } from '../utils/openMail';
+import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate } from '../utils/openMail';
 import { toast } from './Toast';
 import { useState, useEffect, useMemo } from 'react';
 import { Bell, RefreshCw, Mail, MessageCircle, ExternalLink, IndianRupee } from 'lucide-react';
@@ -133,27 +133,60 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
 
   const openEmail = async (b) => {
     const email = (b.data?.client?.email || b.clientEmail || '').trim();
-    const subject = 'Payment reminder: ' + (b.invoiceNumber || '');
-    const bodyText =
-      'Dear ' + (b.clientName || 'Customer') + ',\n\n' +
-      'This is a reminder that invoice ' + (b.invoiceNumber || '') + ' has an outstanding balance of ' + formatCurrency(b._rem) + '.\n' +
-      'Due date: ' + (b.dueDate || b.invoiceDate || '—') + '\n\n' +
-      'Please arrange payment at the earliest.\n\nThank you.';
     if (!email) {
       toast('No client email on file', 'warning');
       return;
     }
-    toast('Sending via SMTP…', 'info', 2000);
-    const result = await sendMailSmart({ to: email, subject, body: bodyText, allowGmailFallback: true });
+    const companyName = b.data?.profile?.businessName || '';
+    const dueDate = b.dueDate || b.data?.details?.dueDate || b.invoiceDate || '—';
+    const vars = {
+      clientName: b.clientName || 'Customer',
+      invoiceNumber: b.invoiceNumber || '',
+      amount: formatCurrency(b._rem),
+      dueDate,
+      companyName: companyName || 'Our Company',
+      daysOverdue: String(b._days || 0),
+    };
+    const fallbackSubject = `Payment Reminder – Invoice ${vars.invoiceNumber}${companyName ? ` | ${companyName}` : ''}`;
+    const fallbackBody =
+      `Dear ${vars.clientName},\n\n` +
+      `This is a courteous reminder regarding the outstanding payment for invoice ${vars.invoiceNumber}` +
+      `${companyName ? `, issued by ${companyName}` : ''}.\n\n` +
+      `Outstanding Details:\n` +
+      `• Invoice Number: ${vars.invoiceNumber}\n` +
+      `• Outstanding Amount: ${vars.amount}\n` +
+      `• Payment Due Date: ${vars.dueDate}` +
+      `${b._days > 0 ? `\n• Days Overdue: ${b._days} days` : ''}\n\n` +
+      `Kindly arrange payment at the earliest and share the payment reference.\n\n` +
+      `Best regards,\nAccounts Receivable Team` +
+      `${companyName ? `\n${companyName}` : ''}`;
+    const templates = await loadEmailTemplates();
+    const resolved = resolveEmailTemplate(templates, 'reminder', vars, {
+      subject: fallbackSubject,
+      body: fallbackBody,
+    });
+    toast('Sending reminder using your saved template…', 'info', 2000);
+    const result = await sendMailSmart({
+      to: email,
+      subject: resolved.subject,
+      body: resolved.body,
+      businessName: companyName || undefined,
+      useInvoiceTemplate: true,
+      allowGmailFallback: true,
+    });
     if (result.method === 'smtp' && result.ok) {
       toast('Reminder sent via SMTP to ' + email, 'success');
       return;
     }
-    const why = result.smtpError || 'SMTP failed';
+    if (result.via === 'gmail-compose') {
+      toast('SMTP not configured or unavailable — opened Gmail compose with your saved reminder template.', 'info', 7000);
+      return;
+    }
+    const why = result.smtpError || result.error || 'SMTP failed';
     if (result.popupBlocked) {
       toast(why + '. Allow pop-ups for Gmail fallback.', 'warning', 8000);
     } else {
-      toast(why + '. Gmail opened in a new tab (fallback).', 'info', 7000);
+      toast(why, 'error', 6000);
     }
   };
 

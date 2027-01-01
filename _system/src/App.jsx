@@ -2,7 +2,7 @@ import { loadMasterDataFromServer } from './utils/masterData';
 import { hydratePrintSettingsFromServer } from './utils/printSettings';
 import { hydrateChartPrefsFromServer } from './utils/chartPrefs';
 import TopProgressBar from './components/TopProgressBar';
-import { VistaLogoRing } from './components/RestartingSplash';
+import RestartingSplash, { VistaLogoRing } from './components/RestartingSplash';
 const HrmView = lazy(() => import('./components/HrmView'));
 const DataExportView = lazy(() => import('./components/DataExportView'));
 const ActivityLogView = lazy(() => import('./components/ActivityLogView'));
@@ -426,6 +426,8 @@ function App() {
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updatingInApp, setUpdatingInApp] = useState(false);
+  const [appRestartSplash, setAppRestartSplash] = useState({ open: false, message: 'Downloading & installing update…', subNote: '', steps: null, activeStep: 0 });
   
   // 6. Notifications State
   const [notifications, setNotifications] = useState({ overdue: [], dueSoon: [], lowStock: [], filings: [], autoFire: null, sesOverdue: [], sesDueToday: [] });
@@ -966,7 +968,7 @@ function App() {
         const lowStock = stockAlertCfg?.enabled === false
           ? []
           : products.filter(p => (p.stock ?? 999) <= stockThreshold);
-        const filings = getUpcomingFilings().filter(f => f.daysAway <= 10);
+        const filings = getUpcomingFilings().filter(f => f.daysAway <= 5);
         
         let autoFire = null;
         try {
@@ -1940,59 +1942,168 @@ function App() {
         </div>
       )}
 
-      {showUpdateModal && updateInfo && (
+      {showUpdateModal && updateInfo && (() => {
+        const rawNotes = String(updateInfo.releaseNotes || '').trim();
+        const noteLines = rawNotes ? rawNotes.split(/\r?\n/) : [];
+        const pubDate = updateInfo.releasePublishedAt
+          ? new Date(updateInfo.releasePublishedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+          : '';
+        const runInAppUpdate = async () => {
+          setUpdatingInApp(true);
+          setShowUpdateModal(false);
+          setAppRestartSplash({
+            open: true,
+            message: `Updating to v${updateInfo.latest}…`,
+            subNote: 'A safety backup of your books is created first. This window stays open and refreshes automatically.',
+            steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+            activeStep: 1,
+          });
+          try {
+            const sr = await fetch('/api/control-panel/self-update', { method: 'POST' });
+            const sdata = await sr.json().catch(() => ({ ok: false, fallbackToScript: true }));
+            if (sr.ok && sdata.ok) {
+              setAppRestartSplash({
+                open: true,
+                message: sdata.version ? `Updated to v${sdata.version} — starting again…` : 'Starting again…',
+                subNote: 'Your books & PIN session are kept safe. Reloading automatically in a moment.',
+                steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+                activeStep: 3,
+              });
+              setUpdatingInApp(false);
+              return;
+            }
+            if (!sdata.fallbackToScript) {
+              setAppRestartSplash(p => ({ ...p, open: false }));
+              toast(sdata.error || 'Update failed — check internet or try offline ZIP in Control Panel', 'error', 7000);
+              setUpdatingInApp(false);
+              return;
+            }
+            const r = await fetch('/api/control-panel/launch-script', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'update' }),
+            });
+            const data = await r.json().catch(() => ({ ok: false }));
+            if (data.ok) {
+              setAppRestartSplash({
+                open: true,
+                message: 'Installing update & restarting…',
+                subNote: 'Your books are kept safe. This window reloads automatically when ready.',
+                steps: ['Check release', 'Backup data', 'Install files', 'Restart'],
+                activeStep: 2,
+              });
+            } else {
+              setAppRestartSplash(p => ({ ...p, open: false }));
+              toast(data.error || 'Could not start updater — use Control Panel for offline ZIP update', 'error', 7000);
+            }
+          } catch (e) {
+            setAppRestartSplash(p => ({ ...p, open: false }));
+            toast(e?.message || 'Update failed', 'error', 7000);
+          } finally {
+            setUpdatingInApp(false);
+          }
+        };
+        return (
         <div className="modal-overlay" onClick={() => setShowUpdateModal(false)}>
-          <div className="modal-content" style={{ maxWidth: '560px', width: '94vw' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: '0.75rem' }}>
-              <div>
-                <h3 className="section-title" style={{ margin: 0 }}>Update Available — v{updateInfo.latest}</h3>
-                <p style={{ margin: '2px 0 0', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                  Current version: v{updateInfo.current || '—'} → New version: v{updateInfo.latest}
-                </p>
-              </div>
-              <button className="icon-btn" onClick={() => setShowUpdateModal(false)} title="Close"><X size={18} /></button>
-            </div>
+          <div className="modal-content" style={{ maxWidth: '580px', width: '94vw', padding: 0, overflow: 'hidden', borderRadius: 16 }} onClick={e => e.stopPropagation()}>
             <div style={{
-              background: 'var(--bg-secondary, #f8fafc)',
-              border: '1px solid var(--border, #e2e8f0)',
-              borderRadius: 10,
-              padding: '0.75rem 0.9rem',
-              maxHeight: '260px',
-              overflowY: 'auto',
-              marginBottom: '0.9rem',
+              background: 'linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%)',
+              color: '#fff', padding: '1.1rem 1.25rem',
+              display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12,
             }}>
-              <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)', marginBottom: 6 }}>
-                What&apos;s changed in v{updateInfo.latest}
+              <div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', background: 'rgba(255,255,255,0.16)', padding: '2px 9px', borderRadius: 999, marginBottom: 6 }}>
+                  <Download size={12} /> New Update Ready
+                </div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#fff' }}>
+                  SD Dynamics v{updateInfo.latest}
+                </h3>
+                <div style={{ marginTop: 4, fontSize: '0.76rem', color: 'rgba(255,255,255,0.82)', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span>Installed: <strong>v{updateInfo.current || '—'}</strong></span>
+                  <span>→</span>
+                  <span>Latest: <strong>v{updateInfo.latest}</strong></span>
+                  {pubDate && <span>· Released {pubDate}</span>}
+                </div>
               </div>
-              <div style={{ fontSize: '0.8rem', lineHeight: 1.55, whiteSpace: 'pre-wrap', color: 'var(--text)' }}>
-                {updateInfo.releaseNotes && String(updateInfo.releaseNotes).trim()
-                  ? String(updateInfo.releaseNotes).trim()
-                  : 'No release notes were attached to this GitHub release. Click "View Release" to inspect changes.'}
-              </div>
+              <button type="button" className="icon-btn" onClick={() => setShowUpdateModal(false)} title="Close" style={{ color: '#fff', background: 'rgba(255,255,255,0.14)' }}><X size={17} /></button>
             </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={dismissUpdate}>Dismiss</button>
-              {updateInfo.releaseUrl && (
-                <a href={updateInfo.releaseUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none' }}>
-                  View Release
-                </a>
-              )}
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => {
-                  setShowUpdateModal(false);
-                  try {
-                    sessionStorage.setItem('gst_currentView', 'controlpanel');
-                    setCurrentView('controlpanel');
-                  } catch {}
-                }}
-              >
-                Open Updater
-              </button>
+            <div style={{ padding: '1rem 1.25rem' }}>
+              <div style={{
+                background: 'var(--bg-secondary, #f8fafc)',
+                border: '1px solid var(--border, #e2e8f0)',
+                borderRadius: 12,
+                padding: '0.85rem 1rem',
+                maxHeight: '270px',
+                overflowY: 'auto',
+                marginBottom: '0.85rem',
+              }}>
+                <div style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 8 }}>
+                  What&apos;s changed in v{updateInfo.latest}
+                </div>
+                {noteLines.length > 0 ? (
+                  <div style={{ fontSize: '0.81rem', lineHeight: 1.55, color: 'var(--text)' }}>
+                    {noteLines.map((line, idx) => {
+                      const trimmed = line.trim();
+                      if (!trimmed) return <div key={idx} style={{ height: 6 }} />;
+                      if (/^#{1,3}\s+/.test(trimmed)) {
+                        return <div key={idx} style={{ fontWeight: 700, fontSize: '0.84rem', marginTop: idx === 0 ? 0 : 8, marginBottom: 3, color: 'var(--primary, #1d4ed8)' }}>{trimmed.replace(/^#{1,3}\s+/, '')}</div>;
+                      }
+                      if (/^[-*•]\s+/.test(trimmed)) {
+                        const txt = trimmed.replace(/^[-*•]\s+/, '').replace(/\*\*(.*?)\*\*/g, '$1');
+                        return <div key={idx} style={{ display: 'flex', gap: 7, marginBottom: 3 }}><span style={{ color: 'var(--primary, #2563eb)', fontWeight: 700 }}>•</span><span>{txt}</span></div>;
+                      }
+                      return <div key={idx} style={{ marginBottom: 3 }}>{trimmed.replace(/\*\*(.*?)\*\*/g, '$1')}</div>;
+                    })}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                    No release notes were attached to this GitHub release. Click &ldquo;View Release&rdquo; to inspect changes.
+                  </div>
+                )}
+              </div>
+              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginBottom: '0.9rem' }}>
+                ✓ Your books folder (<code>data/</code>) is backed up first and never overwritten. The app reloads automatically in this same window.
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  style={{ background: 'none', border: 'none', padding: 0, fontSize: '0.74rem', color: 'var(--text-muted)', textDecoration: 'underline', cursor: 'pointer' }}
+                  onClick={() => {
+                    setShowUpdateModal(false);
+                    try {
+                      sessionStorage.setItem('gst_currentView', 'controlpanel');
+                      setCurrentView('controlpanel');
+                    } catch {}
+                  }}
+                >
+                  Offline ZIP update
+                </button>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={dismissUpdate}>Remind later</button>
+                  {updateInfo.releaseUrl && (
+                    <a href={updateInfo.releaseUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm" style={{ textDecoration: 'none' }}>
+                      View Release
+                    </a>
+                  )}
+                  <button type="button" className="btn btn-primary btn-sm" disabled={updatingInApp} onClick={runInAppUpdate}>
+                    <Download size={14} /> {updatingInApp ? 'Updating…' : `Update to v${updateInfo.latest}`}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
+        );
+      })()}
+
+      {appRestartSplash.open && (
+        <RestartingSplash
+          open={appRestartSplash.open}
+          message={appRestartSplash.message}
+          subNote={appRestartSplash.subNote}
+          steps={appRestartSplash.steps}
+          activeStep={appRestartSplash.activeStep}
+        />
       )}
 
       {showShortcutsHelp && (

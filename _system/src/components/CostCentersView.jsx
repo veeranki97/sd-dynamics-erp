@@ -53,11 +53,31 @@ export default function CostCentersView() {
 
   const [list, setList] = useState([]);
   const [name, setName] = useState('');
+  const [ccType, setCcType] = useState('site');
+  const [ccSite, setCcSite] = useState('');
   const [parentId, setParentId] = useState('');
   const [editing, setEditing] = useState(null);
+  const [newExpName, setNewExpName] = useState('');
   const [hsnList, setHsnList] = useState(() => getHsnMaster());
   const [unitList, setUnitList] = useState(() => getUnitMaster());
   const [expList, setExpList] = useState(() => getExpenseCategories());
+
+  const CC_TYPES = [
+    { id: 'site', label: 'Site / Plant', color: '#0369a1', bg: '#e0f2fe' },
+    { id: 'activity', label: 'Activity / Service', color: '#047857', bg: '#d1fae5' },
+    { id: 'project', label: 'Project / WO', color: '#6d28d9', bg: '#ede9fe' },
+    { id: 'department', label: 'Department', color: '#b45309', bg: '#fef3c7' },
+  ];
+  const OM_EXPENSE_PRESETS = [
+    'Painting', 'Testing & Commissioning', 'Module Cleaning', 'Grass Cutting',
+    'Electrical & Cabling', 'Civil & Earthwork', 'Solar Spare Parts',
+    'Manpower / Wages', 'Transport & Fuel', 'Tools & Consumables',
+    'Safety & PPE', 'Site Food & Stay', 'Petty Cash / Misc',
+  ];
+  const OM_ACTIVITY_CC_PRESETS = [
+    'Painting', 'Testing & Commissioning', 'Module Cleaning', 'Grass Cutting',
+    'Preventive Maintenance', 'Breakdown / Repair',
+  ];
 
   useEffect(() => {
     loadMasterDataFromServer().then(() => {
@@ -80,8 +100,15 @@ export default function CostCentersView() {
       return;
     }
     const id = editing?.id || nextCcId(list);
-    await saveCostCenter({ id, name: name.trim(), parentId: parentId || null, active: true });
-    setName(''); setParentId(''); setEditing(null);
+    await saveCostCenter({
+      id,
+      name: name.trim(),
+      parentId: parentId || null,
+      type: ccType || 'site',
+      site: ccSite.trim(),
+      active: true,
+    });
+    setName(''); setParentId(''); setCcSite(''); setEditing(null);
     load();
     toast(editing ? 'Cost Centre updated' : 'Cost Centre saved', 'success');
   };
@@ -90,6 +117,51 @@ export default function CostCentersView() {
     setEditing(c);
     setName(c.name || '');
     setParentId(c.parentId || '');
+    setCcType(c.type || 'site');
+    setCcSite(c.site || '');
+  };
+
+  const loadOmActivityPresets = async () => {
+    let added = 0;
+    const existingLower = new Set((list || []).map(c => String(c.name || '').trim().toLowerCase()));
+    let working = [...(list || [])];
+    for (const preset of OM_ACTIVITY_CC_PRESETS) {
+      if (existingLower.has(preset.toLowerCase())) continue;
+      const id = nextCcId(working);
+      const rec = { id, name: preset, parentId: parentId || null, type: 'activity', site: ccSite.trim(), active: true };
+      await saveCostCenter(rec);
+      working.push(rec);
+      existingLower.add(preset.toLowerCase());
+      added++;
+    }
+    load();
+    toast(added > 0 ? `Added ${added} O&M activity cost centres` : 'All O&M activity presets already exist', added > 0 ? 'success' : 'info');
+  };
+
+  const addExpInline = () => {
+    const t = newExpName.trim();
+    if (!t) return;
+    const res = addExpenseCategory(t);
+    if (!res?.ok) { toast(res?.error || 'Duplicate category', 'error'); return; }
+    setExpList(res.list);
+    setNewExpName('');
+    try { syncMasterDataToServer(); } catch (e) {}
+    toast(`Category "${t}" saved`, 'success');
+  };
+
+  const loadOmExpensePresets = () => {
+    let added = 0;
+    let latest = expList;
+    for (const p of OM_EXPENSE_PRESETS) {
+      const res = addExpenseCategory(p);
+      if (res?.ok) {
+        latest = res.list;
+        added++;
+      }
+    }
+    setExpList(latest);
+    try { syncMasterDataToServer(); } catch (e) {}
+    toast(added > 0 ? `Added ${added} O&M / Solar expense categories` : 'All O&M presets already exist', added > 0 ? 'success' : 'info');
   };
 
   const copyCc = async (c) => {
@@ -378,15 +450,32 @@ export default function CostCentersView() {
 
       {tab === 'cc' && (
         <>
+          <div style={{
+            fontSize: '0.78rem', lineHeight: 1.45, color: 'var(--text-muted)',
+            background: 'var(--bg-secondary, #f8fafc)', border: '1px solid var(--border)',
+            borderRadius: 10, padding: '0.55rem 0.85rem', marginBottom: 10,
+          }}>
+            <strong style={{ color: 'var(--text)' }}>Tally / Zoho best practice:</strong> Put <strong>Sites / Plants</strong> (or Projects/WOs) as Cost Centres, and put work types like <em>Painting, Testing, Module Cleaning, Grass Cutting</em> in <strong>Expense categories</strong> (or tag Type = <em>Activity / Service</em> below) so you never multiply 10 activities × 20 sites.
+          </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12, alignItems: 'center' }}>
             <input
               className="form-input"
-              style={{ flex: '1 1 220px', minWidth: 160 }}
-              placeholder="e.g. Chirala Site / Tower A"
+              style={{ flex: '1 1 200px', minWidth: 150 }}
+              placeholder="e.g. Chirala Solar Plant or Painting"
               value={name}
               onChange={e => setName(e.target.value)}
             />
-            <select className="form-input" style={{ flex: '0 1 200px' }} value={parentId} onChange={e => setParentId(e.target.value)}>
+            <select className="form-input" style={{ flex: '0 1 155px' }} value={ccType} onChange={e => setCcType(e.target.value)} title="Cost centre type">
+              {CC_TYPES.map(tp => <option key={tp.id} value={tp.id}>{tp.label}</option>)}
+            </select>
+            <input
+              className="form-input"
+              style={{ flex: '0 1 160px', minWidth: 120 }}
+              placeholder="Site / location (opt.)"
+              value={ccSite}
+              onChange={e => setCcSite(e.target.value)}
+            />
+            <select className="form-input" style={{ flex: '0 1 180px' }} value={parentId} onChange={e => setParentId(e.target.value)}>
               <option value="">— No parent (root) —</option>
               {list.map(c => (
                 <option key={c.id} value={c.id}>{c.name}</option>
@@ -396,10 +485,13 @@ export default function CostCentersView() {
               {editing ? 'Update' : 'Add'}
             </button>
             {editing && (
-              <button type="button" className="btn btn-secondary" onClick={() => { setEditing(null); setName(''); setParentId(''); }}>
+              <button type="button" className="btn btn-secondary" onClick={() => { setEditing(null); setName(''); setParentId(''); setCcSite(''); setCcType('site'); }}>
                 Cancel
               </button>
             )}
+            <button type="button" className="btn btn-secondary" onClick={loadOmActivityPresets} title="Add Painting, Testing, Module Cleaning, Grass Cutting, Preventive Maintenance & Breakdown">
+              + O&amp;M Presets
+            </button>
             <button
               type="button"
               className="btn btn-secondary"
@@ -440,16 +532,26 @@ export default function CostCentersView() {
             <table className="data-table" style={tableFull}>
               <thead>
                 <tr>
-                  <th style={{ width: '36%' }}>NAME</th>
-                  <th style={{ width: '28%' }}>PARENT</th>
-                  <th style={{ width: '24%' }}>ID</th>
-                  <th style={{ width: '12%' }} />
+                  <th style={{ width: '30%' }}>NAME</th>
+                  <th style={{ width: '16%' }}>TYPE</th>
+                  <th style={{ width: '16%' }}>SITE</th>
+                  <th style={{ width: '18%' }}>PARENT</th>
+                  <th style={{ width: '12%' }}>ID</th>
+                  <th style={{ width: '8%' }} />
                 </tr>
               </thead>
               <tbody>
-                {list.map(c => (
+                {list.map(c => {
+                  const tp = CC_TYPES.find(t => t.id === (c.type || 'site')) || CC_TYPES[0];
+                  return (
                   <tr key={c.id}>
                     <td><strong>{c.name}</strong></td>
+                    <td>
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: 999, color: tp.color, background: tp.bg, whiteSpace: 'nowrap' }}>
+                        {tp.label}
+                      </span>
+                    </td>
+                    <td style={{ color: c.site ? 'var(--text)' : 'var(--text-muted)' }}>{c.site || '—'}</td>
                     <td>{list.find(x => x.id === c.parentId)?.name || '—'}</td>
                     <td style={{ fontFamily: 'ui-monospace, monospace', fontSize: '0.8rem' }}>{c.id}</td>
                     <td style={{ textAlign: 'right' }}>
@@ -462,9 +564,10 @@ export default function CostCentersView() {
                       />
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {!list.length && (
-                  <tr><td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No cost centres yet</td></tr>
+                  <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>No cost centres yet</td></tr>
                 )}
               </tbody>
             </table>
@@ -591,16 +694,27 @@ export default function CostCentersView() {
         <>
           <div style={{
             display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center',
-            marginBottom: 12, width: '100%',
+            marginBottom: 10, width: '100%',
           }}>
             <input
               className="form-input"
-              style={{ flex: '1 1 200px', minWidth: 140 }}
+              style={{ flex: '1 1 200px', minWidth: 160 }}
+              placeholder="Quick add (e.g. Grass Cutting, Painting, Testing…)"
+              value={newExpName}
+              onChange={e => setNewExpName(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addExpInline(); } }}
+            />
+            <button type="button" className="btn btn-primary btn-sm" onClick={addExpInline}>＋ Add category</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={loadOmExpensePresets} title="Load Painting, Testing, Module Cleaning, Grass Cutting, Electrical, Manpower & site categories">
+              Load O&amp;M / Solar Presets
+            </button>
+            <input
+              className="form-input"
+              style={{ flex: '0 1 200px', minWidth: 140 }}
               placeholder="Search categories…"
               value={catSearch || ''}
               onChange={e => setCatSearch(e.target.value)}
             />
-            <button type="button" className="btn btn-primary btn-sm" onClick={addExp}>＋ Add category</button>
           </div>
           <div className="table-responsive" style={tableWrap}>
             <table className="data-table" style={tableFull}>
