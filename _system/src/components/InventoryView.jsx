@@ -361,13 +361,30 @@ export default function InventoryView({ embedded = false } = {}) {
                     <td>{product.taxPercent ? `${product.taxPercent}%` : '-'}</td>
                     <td className="text-muted">{product.unit || 'Nos'}</td>
                     <td>
-                      {(product.stock ?? 0) <= 0 ? (
-                        <span style={{ color: '#dc2626', fontWeight: 600 }}>Out of Stock</span>
-                      ) : (stockAlerts.enabled !== false && (product.stock ?? 0) <= Number(stockAlerts.threshold ?? 5)) ? (
-                        <span style={{ color: '#d97706', fontWeight: 600 }}>{product.stock}</span>
-                      ) : (
-                        product.stock
-                      )}
+                      {(() => {
+                        const hsnDigits = String(product.hsn || product.sac || '').replace(/\D/g, '');
+                        const isService = embedded
+                          || String(product.type || product.itemType || '').toLowerCase() === 'service'
+                          || product.trackStock === false
+                          || /^99/.test(hsnDigits);
+                        if (isService) {
+                          return (
+                            <span style={{
+                              fontSize: '0.72rem', fontWeight: 600, padding: '2px 8px',
+                              borderRadius: 999, color: '#0369a1', background: '#e0f2fe',
+                            }}>
+                              Service
+                            </span>
+                          );
+                        }
+                        if ((product.stock ?? 0) <= 0) {
+                          return <span style={{ color: '#dc2626', fontWeight: 600 }}>Out of Stock</span>;
+                        }
+                        if (stockAlerts.enabled !== false && (product.stock ?? 0) <= Number(stockAlerts.threshold ?? 5)) {
+                          return <span style={{ color: '#d97706', fontWeight: 600 }}>{product.stock}</span>;
+                        }
+                        return product.stock;
+                      })()}
                     </td>
                     <td style={{ textAlign: 'right', width: 48 }}>
                       <ActionMenu

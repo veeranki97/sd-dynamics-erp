@@ -1201,17 +1201,19 @@ ${vars.companyName}`,
                     ['Billed', u.billedAmount],
                     ['Remaining', Math.max(0, budgetVal - u.billedAmount)],
                     ['Collected', collectedAmt],
-                    ['Open PO', u.openPO || 0],
+                    ['Open PO (Committed)', u.openPO || 0],
                     ['Purchases', u.purchaseCost || u.purchases || 0],
                     ['Expenses', u.expenseCost || u.expenses || 0],
                     ['Paid Out', totalPaidOut],
-                    ['Actual Margin', u.margin ?? u.projectedProfit],
+                    ['Actual Margin', u.margin ?? 0],
+                    ['Forecast Margin', u.forecastMargin ?? u.projectedProfit ?? 0],
                   ].map(([lab, val]) => (
                     <div key={lab} className="wo-dossier-kpi">
                       <div className="wo-dossier-kpi-label">{lab}</div>
-                      <div className="wo-dossier-kpi-value" style={{ color: lab === 'Actual Margin' && val < 0 ? '#dc2626' : undefined }}>
+                      <div className="wo-dossier-kpi-value" style={{ color: (lab === 'Actual Margin' || lab === 'Forecast Margin') && val < 0 ? '#dc2626' : undefined }}>
                         {formatCurrency(val)}
                         {lab === 'Actual Margin' && u.marginPct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.marginPct}%</span> : null}
+                        {lab === 'Forecast Margin' && u.forecastMarginPct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.forecastMarginPct}%</span> : null}
                         {lab === 'Collected' && u.billedAmount > 0 ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {collectionPct}%</span> : null}
                       </div>
                     </div>

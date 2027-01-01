@@ -102,7 +102,7 @@ const STATUS_CONFIG = {
 // specific payment against a specific invoice. Print button uses
 // window.print() and the CSS injected on mount hides everything else so
 // only the receipt shows on paper.
-function ReceiptModal({ target, onClose }) {
+function ReceiptModal({ target, onClose, onChanged }) {
   const { bill, payment, remaining } = target;
   const currency = bill.currency || bill.data?.invoiceOptions?.currency || 'INR';
   const businessName = bill.data?.profile?.businessName || 'Your Business';
@@ -163,7 +163,11 @@ function ReceiptModal({ target, onClose }) {
         await logActivity({ entityType: 'invoice', entityId: bill.invoiceNumber || bill.id, action: 'cancel' });
       } catch { /* */ }
       toast('Invoice cancelled', 'success');
-      try { await loadBills(); } catch { window.location.reload(); }
+      if (typeof onChanged === 'function') {
+        try { await onChanged(); } catch { window.location.reload(); }
+      } else {
+        window.location.reload();
+      }
     } catch (e) {
       toast(e.message || 'Cancel failed', 'error');
     }
@@ -608,7 +612,12 @@ export default function Dashboard({ onNew, onEdit, onDuplicate, onConvert, onOpe
     ]).then(([prods, cfg]) => {
       if (cfg?.enabled === false) { setLowStockProducts([]); return; }
       const threshold = Number(cfg?.threshold ?? 5);
-      setLowStockProducts(prods.filter(p => (p.stock ?? 0) <= threshold));
+      const isServiceProduct = (p) => {
+        if (!p) return false;
+        if (String(p.type || p.itemType || '').toLowerCase() === 'service' || p.trackStock === false) return true;
+        return /^99/.test(String(p.hsn || p.sac || '').replace(/\D/g, ''));
+      };
+      setLowStockProducts(prods.filter(p => !isServiceProduct(p) && (p.stock ?? 0) <= threshold));
     });
   }, []);
 
@@ -2968,7 +2977,7 @@ const openPaymentModal = (bill) => {
 
       {/* v1.10.9 — Payment Receipt modal. */}
       {receiptTarget && (
-        <ReceiptModal target={receiptTarget} onClose={() => setReceiptTarget(null)} />
+        <ReceiptModal target={receiptTarget} onClose={() => setReceiptTarget(null)} onChanged={loadBills} />
       )}
 
       {/* Premium WhatsApp & Email Share Modal */}

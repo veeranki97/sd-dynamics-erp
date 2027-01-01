@@ -4133,6 +4133,37 @@ app.post('/api/control-panel/self-update', async (req, res) => {
     if (!buf.length || buf[0] !== 0x50 || buf[1] !== 0x4b) {
       return res.status(400).json({ ok: false, error: 'Downloaded file is not a valid ZIP archive.' });
     }
+
+    // Verify SHA-256 digest when published by GitHub (asset.digest) or companion .sha256 / SHA256SUMS asset
+    let expectedSha = '';
+    if (typeof zipAsset.digest === 'string' && /^sha256:[0-9a-f]{64}$/i.test(zipAsset.digest.trim())) {
+      expectedSha = zipAsset.digest.trim().slice(7).toLowerCase();
+    } else {
+      const shaAsset = assets.find(a =>
+        String(a?.name || '').toLowerCase() === String(zipAsset.name || '').toLowerCase() + '.sha256'
+        || /sha256sums/i.test(String(a?.name || ''))
+      );
+      if (shaAsset?.browser_download_url) {
+        try {
+          const sr = await fetch(shaAsset.browser_download_url, { headers: { 'User-Agent': 'SDDynamics-SelfUpdater' } });
+          if (sr.ok) {
+            const stxt = await sr.text();
+            const line = stxt.split(/\r?\n/).find(l => l.includes(zipAsset.name)) || stxt.split(/\r?\n/)[0] || '';
+            const m = line.match(/\b([0-9a-f]{64})\b/i);
+            if (m) expectedSha = m[1].toLowerCase();
+          }
+        } catch { /* ignore checksum fetch failure if optional */ }
+      }
+    }
+    const actualSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+    if (expectedSha && actualSha !== expectedSha) {
+      return res.status(400).json({
+        ok: false,
+        error: `Update checksum mismatch (expected ${expectedSha.slice(0, 12)}…, got ${actualSha.slice(0, 12)}…). Update aborted safely.`,
+        code: 'checksum-mismatch',
+      });
+    }
+
     fs.mkdirSync(extractDir, { recursive: true });
     fs.writeFileSync(zipPath, buf);
 
@@ -4165,26 +4196,104 @@ app.post('/api/control-panel/self-update', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Update ZIP is missing _system/server.js or dist/index.html.' });
     }
 
-    // Safety backup BEFORE modifying any program file
-    const bakDir = path.join(getBackupsDir(), 'pre-update-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19));
+    // Check staged server syntax BEFORE touching any live file
+    const stagedServer = path.join(srcSys, 'server.js');
+    if (fs.existsSync(stagedServer)) {
+      await new Promise((resolve, reject) => {
+        const chk = spawn(process.execPath, ['--check', stagedServer], { windowsHide: true });
+        let err = '';
+        chk.stderr.on('data', d => { err += String(d); });
+        chk.on('error', reject);
+        chk.on('close', code => code === 0 ? resolve() : reject(new Error(`Staged server.js syntax check failed: ${err || code}`)));
+      });
+    }
+
+    // Check if dependencies changed or any runtime dependency is missing; install inside staging FIRST
+    const curPkg = (() => { try { return readJSON(path.join(__dirname, 'package.json'), {}) || {}; } catch { return {}; } })();
+    const nextPkg = (() => { try { return readJSON(path.join(srcSys, 'package.json'), {}) || {}; } catch { return {}; } })();
+    const curDeps = JSON.stringify(curPkg.dependencies || {});
+    const nextDeps = JSON.stringify(nextPkg.dependencies || {});
+    const missingDep = Object.keys(nextPkg.dependencies || {}).some(dep => {
+      const modDir = path.join(__dirname, 'node_modules', ...dep.split('/'));
+      return !fs.existsSync(modDir);
+    });
+    let installedDeps = false;
+    if (fs.existsSync(path.join(srcSys, 'package.json')) && (curDeps !== nextDeps || missingDep)) {
+      await new Promise((resolve, reject) => {
+        const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+        const child = spawn(npmCmd, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
+          cwd: srcSys,
+          windowsHide: true,
+          shell: process.platform === 'win32',
+        });
+        let err = '';
+        child.stderr.on('data', d => { err += String(d); });
+        child.on('error', reject);
+        child.on('close', code => code === 0 ? resolve() : reject(new Error(`Dependency install failed in staging (exit ${code}): ${err.slice(0, 300)}`)));
+      });
+      installedDeps = fs.existsSync(path.join(srcSys, 'node_modules'));
+    }
+
+    // Safety backup of user data AND previous code for automatic rollback
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const bakDir = path.join(getBackupsDir(), 'pre-update-' + stamp);
+    const codeBakDir = path.join(workDir, 'code-backup');
     try { await copyDataSnapshotSafe(bakDir); } catch (bakErr) { console.warn('[self-update] pre-backup warn:', bakErr.message); }
 
     // Copy ONLY code allowlist — never touch data/, backups/, Saved Invoices/, or port.txt!
-    const allowFiles = ['server.js', 'package.json', 'app-icon.ico'];
+    const allowFiles = ['server.js', 'package.json', 'package-lock.json', 'app-icon.ico'];
     const allowDirs = ['dist', 'src', '_system-scripts'];
+    if (installedDeps) allowDirs.push('node_modules');
+
+    fs.mkdirSync(codeBakDir, { recursive: true });
     for (const f of allowFiles) {
-      const s = path.join(srcSys, f);
-      if (fs.existsSync(s)) fs.copyFileSync(s, path.join(__dirname, f));
+      const live = path.join(__dirname, f);
+      if (fs.existsSync(live)) fs.copyFileSync(live, path.join(codeBakDir, f));
     }
-    for (const d of allowDirs) {
-      const s = path.join(srcSys, d);
-      if (fs.existsSync(s)) fs.cpSync(s, path.join(__dirname, d), { recursive: true, force: true });
+    for (const d of ['dist', 'src', '_system-scripts']) {
+      const live = path.join(__dirname, d);
+      if (fs.existsSync(live)) fs.cpSync(live, path.join(codeBakDir, d), { recursive: true, force: true });
     }
+
+    try {
+      for (const f of allowFiles) {
+        const s = path.join(srcSys, f);
+        if (fs.existsSync(s)) fs.copyFileSync(s, path.join(__dirname, f));
+      }
+      for (const d of allowDirs) {
+        const s = path.join(srcSys, d);
+        if (fs.existsSync(s)) fs.cpSync(s, path.join(__dirname, d), { recursive: true, force: true });
+      }
+    } catch (swapErr) {
+      // Automatic rollback of previous code files if swap fails
+      try {
+        for (const f of allowFiles) {
+          const bk = path.join(codeBakDir, f);
+          if (fs.existsSync(bk)) fs.copyFileSync(bk, path.join(__dirname, f));
+        }
+        for (const d of ['dist', 'src', '_system-scripts']) {
+          const bk = path.join(codeBakDir, d);
+          if (fs.existsSync(bk)) fs.cpSync(bk, path.join(__dirname, d), { recursive: true, force: true });
+        }
+      } catch (rbErr) {
+        console.error('[self-update] rollback error:', rbErr.message);
+      }
+      throw new Error(`Update swap failed and rolled back cleanly: ${swapErr.message}`);
+    }
+
     const newVersion = String(rel?.tag_name || '').replace(/^v/i, '') || (() => {
       try { return readJSON(path.join(__dirname, 'package.json'), {}).version; } catch { return ''; }
     })();
 
-    res.json({ ok: true, restarting: true, version: newVersion, asset: zipAsset.name, backupDir: bakDir });
+    res.json({
+      ok: true,
+      restarting: true,
+      version: newVersion,
+      asset: zipAsset.name,
+      backupDir: bakDir,
+      checksumVerified: !!expectedSha,
+      depsInstalled: installedDeps,
+    });
     scheduleGracefulSelfRestart(500);
   } catch (e) {
     console.warn('[self-update]', e.message);
@@ -6331,6 +6440,8 @@ app.post('/api/hrm/payroll/process', (req, res) => {
   const month = Number(req.body.month);
   const year = Number(req.body.year);
   if (!month || !year) return res.status(400).json({ error: 'month and year required' });
+  const periodDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  if (!assertPeriodNotLocked(periodDate, res)) return;
   const key = hrmPeriodKey(year, month, req);
   const existingPay = hrmReadDoc('payroll', key);
   if (existingPay && existingPay.locked) {
@@ -6426,6 +6537,9 @@ app.post('/api/hrm/payroll/process', (req, res) => {
 app.post('/api/hrm/payroll/lock', (req, res) => {
   const month = Number(req.body.month);
   const year = Number(req.body.year);
+  if (!month || !year) return res.status(400).json({ error: 'month and year required' });
+  const periodDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  if (!assertPeriodNotLocked(periodDate, res)) return;
   const key = hrmPeriodKey(year, month, req);
   const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'No payroll for this month' });

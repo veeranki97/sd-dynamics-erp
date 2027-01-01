@@ -1453,7 +1453,7 @@ export default function GSTReturns() {
   //
   // This function returns { blocked, warnings } so callers can decide
   // whether to abort (`blocked` non-empty) or just toast (`warnings`).
-  const GST_STANDARD_RATES = [0, 0.25, 3, 5, 12, 18, 28];
+  const GST_STANDARD_RATES = [0, 0.25, 3, 5, 12, 18, 28, 40];
   const INUM_REGEX = /^[A-Za-z0-9\-/]{1,16}$/;
   const validateGSTR1 = (bills) => {
     const blocked = [];

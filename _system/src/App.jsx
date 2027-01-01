@@ -965,9 +965,14 @@ function App() {
           return d && d >= today && d <= tomorrowStr;
         });
         const stockThreshold = Number(stockAlertCfg?.threshold ?? 5);
+        const isServiceProduct = (p) => {
+          if (!p) return false;
+          if (String(p.type || p.itemType || '').toLowerCase() === 'service' || p.trackStock === false) return true;
+          return /^99/.test(String(p.hsn || p.sac || '').replace(/\D/g, ''));
+        };
         const lowStock = stockAlertCfg?.enabled === false
           ? []
-          : products.filter(p => (p.stock ?? 999) <= stockThreshold);
+          : products.filter(p => !isServiceProduct(p) && (p.stock ?? 999) <= stockThreshold);
         const filings = getUpcomingFilings().filter(f => f.daysAway <= 5);
         
         let autoFire = null;

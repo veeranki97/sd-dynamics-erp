@@ -134,11 +134,8 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
 
   const actualCost = +(purchaseCost + expenseCost).toFixed(2);
   const actualCostTaxable = +(purchaseCostTaxable + expenseCostTaxable).toFixed(2);
-  const totalCost = actualCost > 0 ? actualCost : committedCost;
-  const projectedProfit = +(billedAmount - totalCost).toFixed(2);
-  const costOverrun = (Number(wo.approvedBudget) || 0) > 0 && totalCost > (Number(wo.approvedBudget) || 0);
 
-  // Open PO value (subtract partially billed/received amounts when available)
+  // Open PO value: remaining unbilled/unreceived commitment (avoid double-counting purchase bills linked to a PO)
   const openPOs = linkedPOs.filter(po => {
     const st = String(po.status || po.billingStatus || '').toLowerCase();
     if (/fully.?billed|fully.?received|closed|complete/.test(st)) return false;
@@ -146,17 +143,40 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
   });
   const openPO = +(openPOs.reduce((s, p) => {
     const poTot = Number(p.total || p.totalAmount) || 0;
-    const alreadyDone = Number(p.billedAmount ?? p.receivedAmount ?? 0) || 0;
+    const explicitDone = Number(p.billedAmount ?? p.receivedAmount ?? 0) || 0;
+    const poIdKey = String(p.id || '').trim().toLowerCase();
+    const poNoKey = String(p.poNumber || p.number || '').trim().toLowerCase();
+    const linkedBillAmt = linkedPurchases.reduce((bs, bill) => {
+      const bPoId = String(bill.poId || bill.purchaseOrderId || '').trim().toLowerCase();
+      const bPoNo = String(bill.poNumber || bill.againstPo || '').trim().toLowerCase();
+      if ((poIdKey && bPoId && poIdKey === bPoId) || (poNoKey && bPoNo && poNoKey === bPoNo)) {
+        return bs + (Number(bill.totalAmount || bill.totals?.finalTotal) || 0);
+      }
+      return bs;
+    }, 0);
+    const alreadyDone = Math.max(explicitDone, linkedBillAmt);
     return s + Math.max(0, poTot - alreadyDone);
   }, 0)).toFixed(2);
 
-  // Job margin (gross and taxable basis) — committed PO stays separate as projectedProfit
+  // Separate Actual Margin, Committed Cost (remaining open PO), and Forecast Margin clearly
+  const budgetAmt = Number(wo.approvedBudget) || 0;
+  const expectedRevenue = budgetAmt > 0 ? Math.max(budgetAmt, billedAmount) : billedAmount;
+  const forecastTotalCost = +(actualCost + openPO).toFixed(2);
+  const forecastMargin = +(expectedRevenue - forecastTotalCost).toFixed(2);
+  const projectedProfit = forecastMargin;
+  const totalCost = forecastTotalCost;
+  const costOverrun = budgetAmt > 0 && forecastTotalCost > budgetAmt;
+
+  // Job margin (gross and taxable basis) — strictly billed minus actual incurred cost
   const margin = +(billedAmount - actualCost).toFixed(2);
   const marginTaxable = +(billedTaxable - actualCostTaxable).toFixed(2);
+  const actualMargin = margin;
+  const actualMarginTaxable = marginTaxable;
   const marginPct = billedAmount > 0 ? +((margin / billedAmount) * 100).toFixed(1) : null;
   const marginTaxablePct = billedTaxable > 0 ? +((marginTaxable / billedTaxable) * 100).toFixed(1) : null;
+  const forecastMarginPct = expectedRevenue > 0 ? +((forecastMargin / expectedRevenue) * 100).toFixed(1) : null;
 
-  const remaining = Math.max(0, +((Number(wo.approvedBudget) || 0) - billedAmount).toFixed(2));
+  const remaining = Math.max(0, +(budgetAmt - billedAmount).toFixed(2));
   return {
     billedAmount,
     billedTaxable,
@@ -176,11 +196,18 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
     expenseCostTaxable,
     actualCost,
     actualCostTaxable,
+    expectedRevenue,
+    forecastTotalCost,
+    forecastMargin,
+    forecastMarginPct,
     projectedProfit,
     margin,
+    actualMargin,
     marginTaxable,
+    actualMarginTaxable,
     marginPct,
     marginTaxablePct,
+    totalCost,
     costOverrun,
   };
 }

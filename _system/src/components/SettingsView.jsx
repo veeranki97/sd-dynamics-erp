@@ -36,6 +36,7 @@ import PrintSettings from './PrintSettings';
 import HelpButton from './HelpButton';
 import PageHeader from './PageHeader';
 import { ROLES, getLocalRole, setLocalRole } from '../utils/roles';
+import { markBackupDone } from '../utils/backupNag';
 
 /* ─── Layout tokens (presentation only) ─── */
 const S = {
