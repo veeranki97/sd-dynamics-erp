@@ -277,8 +277,20 @@ try {
     (await gstinBox.inputValue()) === '29BBBBB1111B2Z2',
     await gstinBox.inputValue());
 
-  await page.keyboard.press('Escape');
-  await sleep(600);
+  // PurchaseBills modal has no Escape handler and raises UnsavedGuardModal when dirty.
+  const cancelBtn = page.locator('.modal-overlay').getByRole('button', { name: /^Cancel$/i }).first();
+  if (await cancelBtn.isVisible().catch(() => false)) {
+    await cancelBtn.click();
+    await sleep(400);
+  }
+  const discardLeaveBtn = page.getByRole('button', { name: /Discard\s*&\s*leave/i }).first();
+  if (await discardLeaveBtn.isVisible().catch(() => false)) {
+    await discardLeaveBtn.click();
+    await sleep(500);
+  }
+  // Ensure no modal overlay blocks sidebar clicks
+  await page.locator('.modal-overlay').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+  await sleep(300);
 
   // ---- Invoice preview + PDF --------------------------------------------
   await openSidebarView('Invoices', 1400);
