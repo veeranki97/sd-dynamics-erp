@@ -872,10 +872,16 @@ try {
   };
   const preview = () => page.evaluate(() => {
     const p = document.querySelector('#invoice-preview');
+    const text = (p?.innerText || '').replace(/\s+/g, ' ');
+    const classicPos = p?.querySelector('.inv-party-right .inv-party-name')?.innerText.trim() || '';
+    const posMatch = text.match(/Place of Supply:\s*([A-Za-z &]+)/i);
+    const pos = classicPos || (posMatch ? posMatch[1].trim() : '');
+    const classicRows = [...(p?.querySelectorAll('.inv-total-row') || [])].map((r) => r.innerText.replace(/\s+/g, ' ').trim());
+    const tableHeaders = [...(p?.querySelectorAll('.inv-table-tally th') || [])].map((th) => th.innerText.trim());
     return {
-      rows: [...(p?.querySelectorAll('.inv-total-row') || [])].map((r) => r.innerText.replace(/\s+/g, ' ').trim()),
-      text: (p?.innerText || '').replace(/\s+/g, ' '),
-      pos: p?.querySelector('.inv-party-right .inv-party-name')?.innerText.trim() || '',
+      rows: classicRows.length ? classicRows : tableHeaders,
+      text,
+      pos,
     };
   });
   const draftItems = [{ id: 'smk-line-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 1000, taxPercent: 18, discount: 0, unit: 'Nos' }];

@@ -1181,6 +1181,9 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                     <div><strong>Invoice No:</strong> {displayDocNumber}</div>
                     <div><strong>Date:</strong> {details?.invoiceDate}</div>
                     <div><strong>Place of Supply:</strong> {details?.placeOfSupply || client?.state || '—'}</div>
+                    {showReverseChargeLine && (
+                      <div><strong>Reverse Charge:</strong> {reverseChargeText}</div>
+                    )}
                     {(details?.periodStart || details?.periodEnd) && (
                       <div><strong>Bill Period:</strong> {details.periodStart} to {details.periodEnd}</div>
                     )}
@@ -1208,6 +1211,11 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                 : invoiceType === 'proforma' || String(invoiceType).toLowerCase().includes('proforma') ? 'PROFORMA INVOICE'
                 : 'TAX INVOICE'}
             </div>
+            {invoiceType === 'proforma' && (
+              <div style={{ fontSize: '9.5px', color: '#475569', fontStyle: 'italic', marginTop: 3 }}>
+                This is not a tax invoice. For estimation purposes only.
+              </div>
+            )}
           </div>
                     )}
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10.5px' }}>
@@ -1225,6 +1233,9 @@ const InvoicePreview = React.forwardRef(({ profile, client, details, items, tota
                     <tbody>
                       <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>Date:</strong> {details?.invoiceDate || ''}</td></tr>
                       <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>{invoiceType?.includes('credit') ? 'No' : 'Invoice No'}:</strong> {displayDocNumber}</td></tr>
+                      {showReverseChargeLine && (
+                        <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>Reverse Charge:</strong> {reverseChargeText}</td></tr>
+                      )}
                       {(details?.periodStart || details?.periodEnd) && (
                         <tr><td style={{ borderBottom: '1px solid #111', padding: '4px 8px' }}><strong>Bill Period:</strong> {details.periodStart || '—'} to {details.periodEnd || '—'}</td></tr>
                       )}
