@@ -356,18 +356,22 @@ try {
   await page.evaluate(() => window.scrollTo(0, 0));
   await sleep(400);
 
-  // ERR-004/007 again, end to end: a real PDF must download, and its size
-  // is a proxy for whether the stylesheet made it into the render.
+  // SD Dynamics uses a crisp vector jsPDF builder (~7-15 KB) rather than
+  // raster html2canvas (>300 KB). Verify it downloaded, is non-trivial, and
+  // starts with the %PDF- magic header.
   let pdfBytes = 0;
+  let pdfHeaderOk = false;
   try {
     const [dl] = await Promise.all([
       page.waitForEvent('download', { timeout: 60_000 }),
       page.getByRole('button', { name: /save & download/i }).first().click(),
     ]);
-    const { statSync } = await import('fs');
-    pdfBytes = statSync(await dl.path()).size;
+    const { statSync, readFileSync } = await import('fs');
+    const dlPath = await dl.path();
+    pdfBytes = statSync(dlPath).size;
+    pdfHeaderOk = readFileSync(dlPath).subarray(0, 5).toString('ascii') === '%PDF-';
   } catch { /* leaves pdfBytes 0 → fails below */ }
-  check('PDF downloads and is styled', pdfBytes > 300_000, `${pdfBytes} bytes`);
+  check('PDF downloads and is valid vector PDF', pdfBytes > 3_000 && pdfHeaderOk, `${pdfBytes} bytes, header=${pdfHeaderOk}`);
 
   check('no CSP violations during PDF generation', cspViolations.length === 0,
     cspViolations[0]?.slice(0, 90) || '');
@@ -385,8 +389,8 @@ try {
   }
   await sleep(2000);
   const barShown = () => page.evaluate(() =>
-    !![...document.querySelectorAll('div')]
-      .find((d) => /unsaved changes/i.test(d.textContent || '') && d.offsetParent !== null));
+    !![...document.querySelectorAll('div, span')]
+      .find((d) => /Unsaved:/i.test(d.textContent || '') && d.offsetParent !== null));
 
   check('#43 no unsaved-changes bar on a clean form', !(await barShown()));
 
@@ -449,9 +453,14 @@ try {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: `smoketest-ovd-${n}`, invoiceNumber: `SMOKE-OVD/${n}`, clientName: 'Smoke Test Client',
-        status: 'unpaid', totalAmount: 5000, payments: [], items: [],
-        data: { details: { dueDate: '2026-01-10', invoiceNumber: `SMOKE-OVD/${n}` },
-                client: { name: 'Smoke Test Client' }, totals: { total: 5000 } },
+        status: 'unpaid', totalAmount: 5000, payments: [],
+        items: [{ id: `ovd-it-${n}`, name: 'Smoke overdue service', hsn: '9983', quantity: 1, rate: 5000, taxPercent: 0 }],
+        data: {
+          details: { dueDate: '2026-01-10', invoiceNumber: `SMOKE-OVD/${n}` },
+          client: { name: 'Smoke Test Client' },
+          items: [{ id: `ovd-it-${n}`, name: 'Smoke overdue service', hsn: '9983', quantity: 1, rate: 5000, taxPercent: 0 }],
+          totals: { subtotal: 5000, taxableAmount: 5000, total: 5000 },
+        },
       }),
     });
   }, n);
@@ -515,19 +524,31 @@ try {
     });
     // Belongs to the active business.
     await post({ id: 'smoketest-mine', invoiceNumber: 'SMOKE-MINE/1', clientName: 'Smoke Test Client',
-      status: 'unpaid', totalAmount: 1000, payments: [], items: [], invoiceDate: new Date().toISOString().slice(0,10),
-      data: { profile: { gstin, businessName: 'Active Co' }, details: {}, totals: { total: 1000 } } });
+      status: 'unpaid', totalAmount: 1000, payments: [],
+      items: [{ id: 'sm-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 1000, taxPercent: 0 }],
+      invoiceDate: new Date().toISOString().slice(0,10),
+      data: { profile: { gstin, businessName: 'Active Co' }, details: {},
+        items: [{ id: 'sm-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 1000, taxPercent: 0 }],
+        totals: { subtotal: 1000, taxableAmount: 1000, total: 1000 } } });
     // Belongs to a DIFFERENT business.
     await post({ id: 'smoketest-other', invoiceNumber: 'SMOKE-OTHER/1', clientName: 'Smoke Test Client',
-      status: 'unpaid', totalAmount: 2000, payments: [], items: [], invoiceDate: new Date().toISOString().slice(0,10),
-      data: { profile: { gstin: '29ZZZZZ9999Z9Z9', businessName: 'Other Co' }, details: {}, totals: { total: 2000 } } });
+      status: 'unpaid', totalAmount: 2000, payments: [],
+      items: [{ id: 'so-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 2000, taxPercent: 0 }],
+      invoiceDate: new Date().toISOString().slice(0,10),
+      data: { profile: { gstin: '29ZZZZZ9999Z9Z9', businessName: 'Other Co' }, details: {},
+        items: [{ id: 'so-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 2000, taxPercent: 0 }],
+        totals: { subtotal: 2000, taxableAmount: 2000, total: 2000 } } });
     // Legacy: no seller recorded at all.
     // Dated in the current FY so the dashboard's year filter cannot be what
     // hides it — this test is about company scoping, nothing else.
     const today = new Date().toISOString().slice(0, 10);
     await post({ id: 'smoketest-legacy', invoiceNumber: 'SMOKE-LEGACY/1', clientName: 'Smoke Test Client',
-      status: 'unpaid', totalAmount: 3000, payments: [], items: [], invoiceDate: today,
-      data: { details: { invoiceNumber: 'SMOKE-LEGACY/1' }, totals: { total: 3000 } } });
+      status: 'unpaid', totalAmount: 3000, payments: [],
+      items: [{ id: 'sl-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 3000, taxPercent: 0 }],
+      invoiceDate: today,
+      data: { details: { invoiceNumber: 'SMOKE-LEGACY/1' },
+        items: [{ id: 'sl-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 3000, taxPercent: 0 }],
+        totals: { subtotal: 3000, taxableAmount: 3000, total: 3000 } } });
   }, activeProfile?.gstin || '');
 
   await page.reload({ waitUntil: 'networkidle' });
@@ -562,8 +583,11 @@ try {
     await post('/api/bills', {
       id: 'smoketest-beta-bill', invoiceNumber: 'SMOKE-BETA/1', clientName: 'Smoke Test Client',
       status: 'unpaid', totalAmount: 4000, invoiceDate: new Date().toISOString().slice(0, 10),
-      payments: [], items: [],
-      data: { profile: { gstin: b, businessName: 'Smoke Beta' }, details: {}, totals: { total: 4000 } },
+      payments: [],
+      items: [{ id: 'sb-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 4000, taxPercent: 0 }],
+      data: { profile: { gstin: b, businessName: 'Smoke Beta' }, details: {},
+        items: [{ id: 'sb-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 4000, taxPercent: 0 }],
+        totals: { subtotal: 4000, taxableAmount: 4000, total: 4000 } },
     });
     await post('/api/profile', { businessName: 'Smoke Alpha', gstin: a });
   }, { a: TEST_GSTIN, b: OTHER_GSTIN });
@@ -579,14 +603,14 @@ try {
   check('#58 before switching, only the active business is listed',
     (await tableText()).includes('SMOKE-MINE/1') && !(await tableText()).includes('SMOKE-BETA/1'));
 
-  // Switch business from the header, WITHOUT reloading the page.
+  // Switch business from the header profile switcher, WITHOUT reloading the page.
   await page.evaluate(() => {
-    const b = [...document.querySelectorAll('button')].find((x) => /Smoke Alpha/.test(x.innerText));
+    const b = [...document.querySelectorAll('.profile-switcher-btn')].find((x) => /Smoke Alpha/.test(x.innerText));
     if (b) b.click();
   });
-  await sleep(800);
+  await sleep(700);
   await page.evaluate(() => {
-    const b = [...document.querySelectorAll('button')].find((x) => /Smoke Beta/.test(x.innerText));
+    const b = [...document.querySelectorAll('.profile-switcher-item')].find((x) => x.innerText.trim().split('\n')[0].trim() === 'Smoke Beta');
     if (b) b.click();
   });
   await sleep(2500);
@@ -631,7 +655,7 @@ try {
     }, from);
     await sleep(700);
     await page.evaluate((to) => {
-      const b = [...document.querySelectorAll('.profile-switcher-item')].find((x) => x.innerText.trim() === to);
+      const b = [...document.querySelectorAll('.profile-switcher-item')].find((x) => x.innerText.trim().split('\n')[0].trim() === to);
       if (b) b.click();
     }, to);
     await sleep(2500);
@@ -661,18 +685,24 @@ try {
   };
   const dash0 = await dashboard();
   await api('/api/bills', { id: 'smoketest-third', invoiceNumber: 'SMOKE-THIRD/1', clientName: 'Smoke Test Client',
-    status: 'unpaid', totalAmount: 777777, invoiceDate: today, payments: [], items: [],
-    data: { profile: { gstin: THIRD_GSTIN, businessName: 'Smoke Third' }, details: {}, totals: { total: 777777 } } });
+    status: 'unpaid', totalAmount: 777777, invoiceDate: today, payments: [],
+    items: [{ id: 'st-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 777777, taxPercent: 0 }],
+    data: { profile: { gstin: THIRD_GSTIN, businessName: 'Smoke Third' }, details: {},
+      items: [{ id: 'st-1', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 777777, taxPercent: 0 }],
+      totals: { subtotal: 777777, taxableAmount: 777777, total: 777777 } } });
   const dash1 = await dashboard();
   await api('/api/bills', { id: 'smoketest-beta-bill2', invoiceNumber: 'SMOKE-BETA/2', clientName: 'Smoke Test Client',
-    status: 'unpaid', totalAmount: 1111, invoiceDate: today, payments: [], items: [],
-    data: { profile: { gstin: OTHER_GSTIN, businessName: 'Smoke Beta' }, details: {}, totals: { total: 1111 } } });
+    status: 'unpaid', totalAmount: 1111, invoiceDate: today, payments: [],
+    items: [{ id: 'sb-2', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 1111, taxPercent: 0 }],
+    data: { profile: { gstin: OTHER_GSTIN, businessName: 'Smoke Beta' }, details: {},
+      items: [{ id: 'sb-2', name: 'Smoke item', hsn: '9983', quantity: 1, rate: 1111, taxPercent: 0 }],
+      totals: { subtotal: 1111, taxableAmount: 1111, total: 1111 } } });
   const dash2 = await dashboard();
   check('#64 dashboard totals ignore another company\'s invoice',
     dash1.totalText === dash0.totalText && dash1.count === dash0.count,
     `total ${dash0.totalText} -> ${dash1.totalText}, count ${dash0.count} -> ${dash1.count}`);
   check('#64 dashboard totals include this company\'s new invoice (sanity)',
-    dash2.count === dash0.count + 1,
+    dash2.count === dash0.count + 1 && dash2.totalText !== dash0.totalText,
     `total ${dash0.totalText} -> ${dash2.totalText}, count ${dash0.count} -> ${dash2.count}`);
 
   // ---- #64 item 2: Reports counted every company's expenses ----------------
@@ -688,8 +718,18 @@ try {
   check('#64 reports include this company\'s expenses (sanity)', close(rep2, rep0 + 2222), `${rep0} -> ${rep2}`);
 
   // ---- #64: GSTR-3B input tax credit counted every company's purchases -----
+  // GST Returns defaults to the previous month (for last-month filing); move it
+  // to today's month so fixtures dated `today` are in scope on any day of the year.
+  const ensureCurrentGstMonth = async () => {
+    const nextBtn = page.locator('button[title="Next month (auto-rolls year)"]').first();
+    if (await nextBtn.isVisible().catch(() => false)) {
+      await nextBtn.click();
+      await sleep(500);
+    }
+  };
   const netItc = async () => {
     await reopenView('GST Returns');
+    await ensureCurrentGstMonth();
     await page.evaluate(() => {
       const b = [...document.querySelectorAll('button')].find((x) => x.innerText.trim() === 'GSTR-3B');
       if (b) b.click();
@@ -716,6 +756,7 @@ try {
   // ---- #61: an export is zero-rated (3.1(b)), not a home-state B2C sale ----
   const zeroRated = async () => {
     await reopenView('GST Returns');
+    await ensureCurrentGstMonth();
     await page.evaluate(() => {
       const b = [...document.querySelectorAll('button')].find((x) => x.innerText.trim() === 'GSTR-3B');
       if (b) b.click();
@@ -743,6 +784,8 @@ try {
   check('#61 GST Returns flags the export for GSTR-1 Table 6A', zr1.notice);
 
   // ---- #64 item 1: an open screen must follow a company switch -------------
+  // Ensure at least one cost center exists before Expenses mounts (Cost Center is mandatory on save).
+  await api('/api/costcenters', { id: 'smoketest-cc', name: 'Smoke General', code: 'SMK' });
   await reopenView('Expenses');
   const exp0 = await screenText();
   check('#64 Expenses shows only the selected company (sanity)',
@@ -764,9 +807,25 @@ try {
   await page.getByRole('button', { name: /Add Expense/ }).first().click();
   await sleep(800);
   await page.locator('input[placeholder*="Site consumable materials"]').first().fill('SMOKE-EXP-UI');
+  // Select first available cost center option
+  await page.evaluate(() => {
+    const sel = [...document.querySelectorAll('.modal-overlay select')]
+      .find((s) => [...s.options].some((o) => /Select Cost Center/i.test(o.textContent || '')));
+    if (sel) {
+      const validOpt = [...sel.options].find((o) => o.value);
+      if (validOpt) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, validOpt.value);
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+  });
+  await sleep(300);
   await page.locator('input[placeholder="0.00"]').first().fill('10');
-  await page.getByRole('button', { name: /Save/i }).first().click();
+  await page.locator('.modal-overlay').getByRole('button', { name: /Save/i }).first().click();
   await sleep(1800);
+  // Make sure the modal actually closed before continuing.
+  await page.locator('.modal-overlay').waitFor({ state: 'hidden', timeout: 4000 }).catch(() => {});
   const uiOwner = await page.evaluate(async () =>
     (await (await fetch('/api/expenses')).json()).find((e) => e.description === 'SMOKE-EXP-UI')?.ownerGstin ?? null);
   check('#64 an expense added right after switching is saved under the new company',
