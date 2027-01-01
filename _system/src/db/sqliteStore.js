@@ -118,6 +118,7 @@ function migrate(db) {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_rec_coll_date ON records(collection, docDate);
     CREATE INDEX IF NOT EXISTS idx_rec_coll_inv ON records(collection, invoiceNumber);
+    CREATE INDEX IF NOT EXISTS idx_rec_coll_inv_nc ON records(collection, invoiceNumber COLLATE NOCASE);
     CREATE INDEX IF NOT EXISTS idx_rec_coll_status ON records(collection, status);
     CREATE INDEX IF NOT EXISTS idx_rec_coll_client ON records(collection, clientName);
     CREATE INDEX IF NOT EXISTS idx_rec_coll_wo ON records(collection, workOrderId);
@@ -357,6 +358,20 @@ export function sqliteList(collection, opts = {}) {
     try {
       out.push(JSON.parse(r.payload_json));
     } catch { /* skip */ }
+  }
+  return out;
+}
+
+export function sqliteFindByInvoiceNumber(collection, invoiceNumber) {
+  if (!_db || !invoiceNumber) return [];
+  const target = String(invoiceNumber).trim();
+  if (!target) return [];
+  const rows = _db.prepare(
+    'SELECT payload_json FROM records WHERE collection = ? AND isDeleted = 0 AND invoiceNumber = ? COLLATE NOCASE'
+  ).all(collection, target);
+  const out = [];
+  for (const r of rows) {
+    try { out.push(JSON.parse(r.payload_json)); } catch { /* skip */ }
   }
   return out;
 }

@@ -20,7 +20,7 @@ import { fileURLToPath } from 'url';
 import { computeInvoiceTotals, isValidIndianGSTIN, getStateCode } from './src/utils.js';
 import {
   initSqliteStore, closeSqliteStore, sqliteBackupTo, withSqliteTransaction, isSqliteReady, sqliteList, sqliteGet, sqliteUpsert, sqliteRemove, sqliteStats,
-  sqliteCount, verifyParity, pathToCollectionId, sqliteUpsertMany,
+  sqliteCount, sqliteFindByInvoiceNumber, verifyParity, pathToCollectionId, sqliteUpsertMany,
 } from './src/db/sqliteStore.js';
 import { filterActiveRecords, softDeleteRecord, restoreSoftDeletedRecord, isSoftDeleted, isSubmitted } from './src/utils/softDelete.js';
 import { auditChange, auditMiddleware } from './src/middleware/auditLog.js';
@@ -848,24 +848,40 @@ function filterByActiveCompany(list, req) {
   return list.filter((rec) => recordBelongsToActiveCompany(rec, req));
 }
 
-// Strip heavy embedded base64 images (~190 KB/bill -> ~4 KB/bill) for fast 2,000+ bill list views.
+// Strip heavy embedded base64 images (~190 KB/bill -> ~1-4 KB/bill) and duplicate
+// top-level items / prose fields for fast 5,000+ bill list views.
 function stripBillMedia(b) {
   if (!b || typeof b !== 'object') return b;
   const prof = b?.data?.profile;
-  if (!prof || typeof prof !== 'object') return { ...b, _slim: true };
-  const hasHeavy = (typeof prof.logo === 'string' && prof.logo.length > 200)
+  const hasHeavyProf = prof && typeof prof === 'object' && (
+    (typeof prof.logo === 'string' && prof.logo.length > 200)
     || (typeof prof.signature === 'string' && prof.signature.length > 200)
     || (typeof prof.stamp === 'string' && prof.stamp.length > 200)
     || (typeof prof.companyStamp === 'string' && prof.companyStamp.length > 200)
-    || (typeof prof.qrImage === 'string' && prof.qrImage.length > 200);
-  if (!hasHeavy) return b;
-  const nextProf = { ...prof };
-  if (typeof nextProf.logo === 'string' && nextProf.logo.length > 200) delete nextProf.logo;
-  if (typeof nextProf.signature === 'string' && nextProf.signature.length > 200) delete nextProf.signature;
-  if (typeof nextProf.stamp === 'string' && nextProf.stamp.length > 200) delete nextProf.stamp;
-  if (typeof nextProf.companyStamp === 'string' && nextProf.companyStamp.length > 200) delete nextProf.companyStamp;
-  if (typeof nextProf.qrImage === 'string' && nextProf.qrImage.length > 200) delete nextProf.qrImage;
-  return { ...b, _slim: true, data: { ...b.data, profile: nextProf } };
+    || (typeof prof.qrImage === 'string' && prof.qrImage.length > 200)
+  );
+  const hasDupeTopItems = Array.isArray(b.items) && Array.isArray(b.data?.items) && b.items.length > 0;
+  const hasExtras = Array.isArray(b.data?.extraSections) && b.data.extraSections.length > 0;
+  const hasTerms = typeof b.data?.customTerms === 'string' && b.data.customTerms.length > 300;
+  if (!hasHeavyProf && !hasDupeTopItems && !hasExtras && !hasTerms) return b;
+  const next = { ...b, _slim: true };
+  if (hasDupeTopItems) delete next.items;
+  if (b.data && (hasHeavyProf || hasExtras || hasTerms)) {
+    const nextData = { ...b.data };
+    if (hasHeavyProf) {
+      const nextProf = { ...prof };
+      if (typeof nextProf.logo === 'string' && nextProf.logo.length > 200) delete nextProf.logo;
+      if (typeof nextProf.signature === 'string' && nextProf.signature.length > 200) delete nextProf.signature;
+      if (typeof nextProf.stamp === 'string' && nextProf.stamp.length > 200) delete nextProf.stamp;
+      if (typeof nextProf.companyStamp === 'string' && nextProf.companyStamp.length > 200) delete nextProf.companyStamp;
+      if (typeof nextProf.qrImage === 'string' && nextProf.qrImage.length > 200) delete nextProf.qrImage;
+      nextData.profile = nextProf;
+    }
+    if (hasExtras) delete nextData.extraSections;
+    if (hasTerms) delete nextData.customTerms;
+    next.data = nextData;
+  }
+  return next;
 }
 
 function sendJsonGzip(req, res, payload) {
@@ -895,13 +911,15 @@ app.get('/api/bills', (req, res) => {
     if (limit != null && limit > 0 && isSqliteReady()) {
       const rawItems = filterByActiveCompany(sqliteList('bills', { includeDeleted, limit, offset, status, q }) || [], req);
       const items = slim ? rawItems.map(stripBillMedia) : rawItems;
-      const total = items.length;
+      const total = q ? items.length : sqliteCount('bills', { includeDeleted, status });
       return sendJsonGzip(req, res, { items, total, limit, offset });
     }
     let list = filterByActiveCompany(readAllFromDir('bills', { includeDeleted }), req);
     if (status) list = list.filter((b) => String(b.status || '') === status);
-    list.sort((a, b) => new Date(b.invoiceDate || b.date || b.createdAt || 0) - new Date(a.invoiceDate || a.date || a.createdAt || 0));
-    if (slim) list = list.map(stripBillMedia);
+    // Precompute numeric timestamps once (avoids ~60k Date allocations on 5,000 bills)
+    const keyed = list.map((b) => ({ b, ts: Date.parse(b.invoiceDate || b.date || b.createdAt || '') || 0 }));
+    keyed.sort((x, y) => y.ts - x.ts);
+    list = keyed.map((k) => (slim ? stripBillMedia(k.b) : k.b));
     sendJsonGzip(req, res, list);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1105,11 +1123,16 @@ app.post('/api/bills', (req, res) => {
     });
   }
   // P0: Prevent duplicate invoiceNumber across DIFFERENT bill IDs (same active company)
+  // Uses indexed COLLATE NOCASE SQLite lookup (~0.2 ms) instead of scanning all 5,000+ bills!
   if (!overwrite && !existingOnSave && bill.invoiceNumber) {
     try {
-      const targetNum = String(bill.invoiceNumber).trim().toLowerCase();
+      const rawNum = String(bill.invoiceNumber).trim();
+      const targetNum = rawNum.toLowerCase();
       const targetId = String(bill.id).trim();
-      const activeBills = filterByActiveCompany(readAllFromDir('bills') || [], req);
+      const candidates = isSqliteReady()
+        ? sqliteFindByInvoiceNumber('bills', rawNum)
+        : (readAllFromDir('bills') || []);
+      const activeBills = filterByActiveCompany(candidates, req);
       const conflict = activeBills.find((b) =>
         b && !b.deleted && !b.isDeleted && !b.is_deleted
         && String(b.id || '').trim() !== targetId
@@ -2449,13 +2472,10 @@ app.delete('/api/purchases/:id', (req, res) => {
 // ========================
 app.get('/api/workorders', (req, res) => {
   try {
-    const list = filterByActiveCompany(readAllFromDir('workorders') || [], req);
-    list.sort((a, b) => {
-      const tb = Date.parse(b.updatedAt || b.createdAt || b.date || 0) || 0;
-      const ta = Date.parse(a.updatedAt || a.createdAt || a.date || 0) || 0;
-      return tb - ta;
-    });
-    res.json(Array.isArray(list) ? list : []);
+    const raw = filterByActiveCompany(readAllFromDir('workorders') || [], req);
+    const keyed = raw.map((w) => ({ w, ts: Date.parse(w.updatedAt || w.createdAt || w.date || 0) || 0 }));
+    keyed.sort((a, b) => b.ts - a.ts);
+    res.json(keyed.map((k) => k.w));
   } catch (e) {
     console.error('[GET /api/workorders]', e);
     res.status(500).json({ error: e.message });
@@ -6097,31 +6117,47 @@ app.get('/api/invoice-revisions', (req, res) => {
   }
 });
 
+const SYSTEM_AUDIT_ENTITIES = new Set(['auth', 'login', 'logout', 'pin', 'session', 'system', 'health', 'app-lock', 'ping']);
+const SYSTEM_AUDIT_ACTIONS = new Set(['login', 'logout', 'unlock', 'lock', 'pin_verify', 'ping', 'heartbeat', 'boot', 'view', 'open']);
+
 app.get('/api/activity-logs', (req, res) => {
   try {
-    const byId = new Map();
+    const reqLimit = Math.max(1, Math.min(500, Number(req.query.limit) || 200));
+    const excludeSystem = req.query.excludeSystem === '1' || req.query.excludeSystem === 'true';
+    const isNoise = (o) => {
+      if (!excludeSystem || !o) return false;
+      const et = String(o.entityType || '').toLowerCase().trim();
+      const ac = String(o.action || '').toLowerCase().trim();
+      if (SYSTEM_AUDIT_ENTITIES.has(et) || SYSTEM_AUDIT_ACTIONS.has(ac)) return true;
+      return false;
+    };
+
+    let rows = [];
     if (isSqliteReady()) {
       try {
-        for (const o of (sqliteList('activity_logs', { includeDeleted: true, limit: 500 }) || [])) {
-          if (!o) continue;
-          const id = String(o.id || o.at || Math.random());
-          byId.set(id, { file: id + '.json', ...o });
+        const sqlRows = sqliteList('activity_logs', { includeDeleted: true, limit: Math.min(500, reqLimit * (excludeSystem ? 2 : 1)) }) || [];
+        if (sqlRows.length > 0) {
+          rows = sqlRows.map((o) => ({ file: String(o.id || o.at || '') + '.json', ...o }));
         }
       } catch (e) { console.warn('[activity] sqlite list', e.message); }
     }
-    const dir = path.join(DATA_DIR, 'activity-logs');
-    if (fs.existsSync(dir)) {
-      const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().reverse().slice(0, 500);
-      for (const f of files) {
-        try {
-          const o = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-          const id = String(o.id || f.replace(/\.json$/i, ''));
-          if (!byId.has(id)) byId.set(id, { file: f, ...o });
-        } catch { byId.set(f, { file: f }); }
+    // Only scan disk JSON files when SQLite is unavailable or has no activity records yet
+    if (rows.length === 0) {
+      const dir = path.join(DATA_DIR, 'activity-logs');
+      if (fs.existsSync(dir)) {
+        const maxFiles = Math.min(500, reqLimit * (excludeSystem ? 2 : 1));
+        const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort().reverse().slice(0, maxFiles);
+        for (const f of files) {
+          try {
+            const o = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+            rows.push({ file: f, ...o });
+          } catch { /* skip corrupt */ }
+        }
       }
     }
-    const rows = filterByActiveCompany([...byId.values()], req).sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 500);
-    res.json(rows);
+    const filtered = filterByActiveCompany(rows, req).filter((o) => !isNoise(o));
+    filtered.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    res.json(filtered.slice(0, reqLimit));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

@@ -225,13 +225,15 @@ export default function ActivityLogView() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [sortOrder, setSortOrder] = useState('newest');
+  const [showSystemLogs, setShowSystemLogs] = useState(false);
   const [expanded, setExpanded] = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const res = await fetch('/api/activity-logs');
+      const qs = showSystemLogs ? '?limit=250' : '?limit=200&excludeSystem=1';
+      const res = await fetch('/api/activity-logs' + qs);
       if (!res.ok) throw new Error(`Unable to load activity logs (HTTP ${res.status})`);
       const data = await res.json();
       if (!Array.isArray(data)) throw new Error('Activity log response was not in the expected format');
@@ -244,7 +246,7 @@ export default function ActivityLogView() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showSystemLogs]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -320,7 +322,15 @@ export default function ActivityLogView() {
 
   return (
     <div style={{ display: 'grid', gap: 16, paddingBottom: 20 }}>
-      <PageHeader title="Activity & Audit Centre" subtitle="A clear timeline of activity across your business records. Review changes, trace financial actions and export the current view.">
+      <PageHeader title="Activity & Audit Centre" subtitle="Business activity timeline across invoices, work orders, expenses, POs & receipts. Login/system noise hidden by default for fast loading.">
+        <button
+          type="button"
+          className={`btn ${showSystemLogs ? 'btn-primary' : 'btn-secondary'}`}
+          onClick={() => setShowSystemLogs(v => !v)}
+          title="Toggle login, session & system ping entries"
+        >
+          {showSystemLogs ? 'Showing login/system' : 'Business only'}
+        </button>
         <button type="button" className="btn btn-secondary" onClick={load} disabled={loading} title="Reload activity records">
           {loading ? 'Refreshing…' : '↻ Refresh'}
         </button>

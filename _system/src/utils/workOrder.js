@@ -222,6 +222,77 @@ export function deriveWOStatus(wo, allBills) {
   return 'partial';
 }
 
+/**
+ * Pre-index bills, POs, purchases, and expenses by normalized workOrderId / workOrderNo
+ * in ONE linear O(N) pass so computing usage across hundreds of WOs × thousands of bills
+ * runs in milliseconds instead of O(W × B).
+ */
+export function buildWOUsageIndex(allBills = [], purchaseOrders = [], purchases = [], expenses = []) {
+  const norm = (v) => String(v || '').trim().toLowerCase();
+  const push = (map, k1, k2, rec) => {
+    const a = norm(k1);
+    const b = norm(k2);
+    if (a) {
+      let arr = map.get(a);
+      if (!arr) { arr = []; map.set(a, arr); }
+      arr.push(rec);
+    }
+    if (b && b !== a) {
+      let arr = map.get(b);
+      if (!arr) { arr = []; map.set(b, arr); }
+      arr.push(rec);
+    }
+  };
+  const billsByWo = new Map();
+  const posByWo = new Map();
+  const purByWo = new Map();
+  const expByWo = new Map();
+
+  for (const b of allBills || []) {
+    if (!b) continue;
+    push(billsByWo, b.workOrderId || b.data?.details?.workOrderId, b.workOrderNo || b.data?.details?.workOrderNo, b);
+  }
+  for (const po of purchaseOrders || []) {
+    if (!po) continue;
+    push(posByWo, po.workOrderId, po.workOrderNo, po);
+  }
+  for (const p of purchases || []) {
+    if (!p) continue;
+    push(purByWo, p.workOrderId, p.workOrderNo, p);
+  }
+  for (const e of expenses || []) {
+    if (!e) continue;
+    push(expByWo, e.workOrderId, e.workOrderNo, e);
+  }
+  return { billsByWo, posByWo, purByWo, expByWo };
+}
+
+function gatherUnique(map, wo) {
+  const k1 = String(wo?.id || '').trim().toLowerCase();
+  const k2 = String(wo?.woNumber || '').trim().toLowerCase();
+  const a = k1 ? map.get(k1) : null;
+  const b = (k2 && k2 !== k1) ? map.get(k2) : null;
+  if (!a && !b) return [];
+  if (a && !b) return a;
+  if (!a && b) return b;
+  const seen = new Set();
+  const out = [];
+  for (const item of a) { if (!seen.has(item)) { seen.add(item); out.push(item); } }
+  for (const item of b) { if (!seen.has(item)) { seen.add(item); out.push(item); } }
+  return out;
+}
+
+export function calcWOUsageIndexed(wo, index) {
+  if (!wo || !index) return calcWOUsage(wo, [], [], [], []);
+  return calcWOUsage(
+    wo,
+    gatherUnique(index.billsByWo, wo),
+    gatherUnique(index.posByWo, wo),
+    gatherUnique(index.purByWo, wo),
+    gatherUnique(index.expByWo, wo),
+  );
+}
+
 export function canInvoiceAgainstWO(wo, invoiceTotal, allBills, invoiceItems, opts = {}) {
   if (!wo) return { ok: false, reason: 'Work Order not found' };
   if (wo.status === 'cancelled' || wo.status === 'draft') {

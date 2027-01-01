@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Wallet, Plus, Edit3, Trash2, Search, X, Save, Download, Calendar } from 'lucide-react';
 import { getAllExpenses, saveExpense, deleteExpense, getProfile, getAllWorkOrders, getAllBills, getAllCostCenters, getAllClients, saveJournal, logActivity, getNextInvoiceNumber } from '../store';
 import { resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
+import { isReceivableDocument } from '../utils/revenueFilter';
 import { formatCurrency, getFYOptions, belongsToProfile, isUnassignedToBusiness, toCsvLine } from '../utils';
 import { journalFromExpense } from '../utils/ledger';
 import { postDocumentJournal } from '../utils/glClient';
@@ -512,8 +513,16 @@ export default function ExpenseTracker() {
                     }));
                   }} />
                 <datalist id="exp-inv-list">
-                  {(billList||[]).slice(0,200).map(b => <option key={b.id} value={b.invoiceNumber}>{b.clientName} ({b.invoiceNumber})</option>)}
+                  {(billList || [])
+                    .filter(b => isReceivableDocument(b))
+                    .slice(0, 300)
+                    .map(b => (
+                      <option key={b.id} value={b.invoiceNumber}>{b.clientName} ({b.invoiceNumber})</option>
+                    ))}
                 </datalist>
+                <small style={{ color: 'var(--text-muted)', fontSize: '0.68rem', display: 'block', marginTop: 2 }}>
+                  Tax invoices &amp; debit notes only (Quotations, Proformas, DCs &amp; Cancelled excluded).
+                </small>
               </div>
               <div className="form-group">
                 <label className="form-label">Invoice / Bill No</label>
@@ -577,7 +586,30 @@ export default function ExpenseTracker() {
                 <label className="form-label">GST % (for ITC)</label>
                 <input type="number" className="form-input" value={form.gstPercent}
                   onChange={e => handleGSTCalc(e.target.value)} placeholder="18" min="0" max="28" />
-                {form.gstAmount > 0 && <p className="field-hint">GST: {formatCurrency(form.gstAmount)}</p>}
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                  {[0, 5, 12, 18, 28].map(r => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => handleGSTCalc(String(r))}
+                      style={{
+                        fontSize: '0.68rem', fontWeight: 700, padding: '2px 7px', borderRadius: 999,
+                        border: String(form.gstPercent || '0') === String(r) ? '1px solid var(--primary)' : '1px solid var(--border)',
+                        background: String(form.gstPercent || '0') === String(r) ? 'var(--primary)' : 'var(--bg-secondary, #f8fafc)',
+                        color: String(form.gstPercent || '0') === String(r) ? '#fff' : 'var(--text)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {r}%
+                    </button>
+                  ))}
+                </div>
+                {Number(form.amount) > 0 && (
+                  <p className="field-hint" style={{ marginTop: 4 }}>
+                    Base: <strong>{formatCurrency(Math.max(0, (Number(form.amount) || 0) - (Number(form.gstAmount) || 0)))}</strong>
+                    {' · '}GST: <strong>{formatCurrency(Number(form.gstAmount) || 0)}</strong>
+                  </p>
+                )}
               </div>
               <div className="form-group">
                 <label className="form-label">Payment Mode</label>

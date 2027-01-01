@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, ClipboardList, Search, X, Target, IndianRupee, TrendingUp, Mail, FolderKanban, FileText, ShoppingCart, Receipt, Wallet, CalendarDays, Building2 } from 'lucide-react';
 import {
   getAllWorkOrders, getAllExpenses, saveExpense, getAllPurchases, getAllPurchaseOrders, saveWorkOrder, deleteWorkOrder,
   getAllBillsSlim, getAllClients, getAllCostCenters, getAllProducts,
 } from '../store';
-import { calcWOUsage, emptyWOItem, calcItemAmount, deriveWOStatus, resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
+import { calcWOUsage, buildWOUsageIndex, calcWOUsageIndexed, emptyWOItem, calcItemAmount, deriveWOStatus, resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
 import { formatCurrency, getFYOptions } from '../utils';
 import { toast } from './Toast';
 import { downloadCsv } from '../utils/exportData';
@@ -547,15 +547,22 @@ const updateItem = (idx, field, value) => {
     return true;
   });
 
+  const woUsageIndex = useMemo(
+    () => buildWOUsageIndex(bills, purchaseOrders, purchases, expenses),
+    [bills, purchaseOrders, purchases, expenses],
+  );
+
   const woKpis = (() => {
     let budget = 0, billed = 0, remaining = 0, margin = 0, openCount = 0;
     for (const wo of filteredList) {
-      const u = calcWOUsage(wo, bills, purchaseOrders, purchases, expenses);
+      const u = calcWOUsageIndexed(wo, woUsageIndex);
       budget += Number(wo.approvedBudget) || 0;
       billed += Number(u.billedAmount) || 0;
       remaining += Number(u.remaining) || 0;
       margin += Number(u.margin ?? u.projectedProfit) || 0;
-      const st = String(deriveWOStatus(wo, bills) || '').toLowerCase();
+      const st = budget > 0 && u.remaining <= 0.01 && Number(wo.approvedBudget) > 0
+        ? 'completed'
+        : (u.billedAmount > 0.01 ? 'active' : String(wo.status || 'draft').toLowerCase());
       if (st !== 'completed' && st !== 'cancelled' && st !== 'closed') openCount += 1;
     }
     return { budget, billed, remaining, margin, openCount, total: filteredList.length };
@@ -959,7 +966,7 @@ const updateItem = (idx, field, value) => {
               </td></tr>
             )}
             {filteredList.map(woRow => {
-              const usage = calcWOUsage(woRow, bills, purchaseOrders, purchases, expenses);
+              const usage = calcWOUsageIndexed(woRow, woUsageIndex);
               const { billedAmount, remaining, committedCost = 0, actualCost = 0, projectedProfit = 0, costOverrun } = usage;
               return (
                 <tr key={woRow.id}>
@@ -1178,7 +1185,7 @@ ${vars.companyName}`,
             </div>
             <div className="wo-dossier-content">
             {(() => {
-              const u = calcWOUsage(dossierWo, bills, purchaseOrders, purchases, expenses);
+              const u = calcWOUsageIndexed(dossierWo, woUsageIndex);
               const linkedPurPaid = (purchases || [])
                 .filter(p => p.workOrderId === dossierWo.id || p.workOrderId === dossierWo.woNumber)
                 .reduce((s, p) => {
