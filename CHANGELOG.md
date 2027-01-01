@@ -6,6 +6,29 @@ Notable changes to SD Dynamics are documented here. Versions follow [Semantic Ve
 
 ---
 
+## [v2.5.19] — 2027-01-01
+
+Reliability, native desktop shell, cryptographic signing, and GST rollover release.
+
+### Added
+- **Native Windows WebView2 Desktop App (`SD-Dynamics.exe`):** Dedicated taskbar window with isolated profile, single-instance focus, tray hide/quit, and automatic browser fallback (`installer/webview2/`, ~1.03 MB total).
+- **Universal Option A `.pfx` Digital Signature Badge:** Emerald green circle-tick & `DIGITALLY SIGNED` panel with smart `City, State, Country` fallback across Invoices, Quotations, Proforma, DC, CN/DN, Dashboard bulk export, Purchase Orders, Payment Receipts, Official Letters & BDV Reports.
+- **Check My Books Scanner (`SystemHealthView.jsx`, `booksHealthCheck.js`):** Read-only hygiene scan for failed GL posts, unbalanced journals, reversed receipts still on Cash Book, and profile-scoped duplicate invoice numbers. Never reports clean when any required collection fails to load.
+- **GSTR-3B Pre-Export Parity Gate (`GSTReturns.jsx`):** Live parity banner and confirmation gate on CSV/JSON exports when Table 3.1(a) drifts from `B2B + B2C + DN − CN` or HSN summary by `> ₹1`.
+- **Credit Note Controls:** Locked GSTIN, Place of Supply & Tax Rate for linked Credit Notes (with Unlock/Re-lock toggle) and server-side cumulative Credit Note ceiling in `POST /api/bills`.
+- **Regression & CI Suites:** Added `money-path-gst-test.mjs`, `phase1-reliability-test.mjs` (incl. independent RSA-SHA256 `/ByteRange` verification & 1-byte tamper test), and `.github/workflows/ci.yml` with mandatory ESLint (`--max-warnings=0`) and Playwright Firefox smoke tests.
+
+### Fixed
+- **Fail-Closed `.pfx` Signing:** Visually marked `DIGITALLY SIGNED` PDFs are never downloaded unsigned if signing fails, skips, or server is unreachable (`pfxSignCore.js`).
+- **Fail-Closed Windows DPAPI:** `protectSecret()` throws on `win32` instead of returning plaintext; `/api/pdf/pfx-upload` encrypts before atomic write (`secretStore.js`, `mailRoutes.js`, `server.js`).
+- **Fail-Closed SQLite-Only Period Lock:** New shared `readLockedMonthsStrict()` checks SQLite `('meta', 'app')` first (supporting `SD_JSON_MIRROR=0`), returns HTTP `503 period-lock-unavailable` on read/parse errors, and refuses to overwrite corrupt `meta.json` on boot (`periodLockStrict.js`, `server.js`).
+- **GST New-Year Rollover:** GST Returns now opens to the **previous month** (e.g., Dec 2026 in Jan 2027), adds `‹` / `›` auto-year-rollover buttons, uses timezone-safe `YYYY-MM-DD` parsing, and excludes cancelled docs from the active `Invoices` KPI count.
+- **Work Order Costing & MSME Sec 43B(h):** Excludes cancelled/deleted POs, purchases, and expenses; nets Credit Notes; separates gross vs taxable margins; limits Section `43B(h)` alerts to registered Micro & Small enterprises (15d default / max 45d written agreement).
+- **Invoices Table & Client Save:** Keeps horizontal scrollbar visible with pinned `Actions` column; `Save as Client` and `openAddClientModal()` now carry over all fields incl. derived PAN.
+- **Opt-in Google Drive PDF Upload:** Added toggle in Settings → Data & Backups and uploads `.pfx`-signed PDF bytes.
+
+---
+
 ## [v2.5.18] — 2026-12-29
 
 Comprehensive audit-hardening release addressing all P0 hotfixes, P1 security controls, payroll/GST compliance fixes, MSME 43B(h) ageing, enhanced Work Order profitability KPIs, and full encrypted backup restore.

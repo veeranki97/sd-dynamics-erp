@@ -140,7 +140,11 @@ export default function SystemHealthView() {
     }
   };
 
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    const init = setTimeout(load, 0);
+    const t = setInterval(load, 30000);
+    return () => { clearTimeout(init); clearInterval(t); };
+  }, []);
 
   const uptime = data?.uptimeSec != null
     ? `${Math.floor(data.uptimeSec / 3600)}h ${Math.floor((data.uptimeSec % 3600) / 60)}m ${data.uptimeSec % 60}s`

@@ -178,7 +178,7 @@ export function registerMailRoutes(app, ctx) {
       let profiles = [];
       try {
         profiles = typeof readAllFromDir === 'function' ? readAllFromDir('profiles') || [] : [];
-      } catch (_) {}
+      } catch (_) { /* profiles optional for fallback businessName */ }
       const profile = profiles[0] || {};
       const businessName = profile.businessName || profile.name || meta.companyName || 'SD Dynamics';
       const adminEmail = String(req.body?.to || s.from || s.user || '').trim();
@@ -197,7 +197,7 @@ export function registerMailRoutes(app, ctx) {
       try {
         bills = typeof readAllFromDir === 'function' ? readAllFromDir('bills') || [] : [];
         receipts = typeof readAllFromDir === 'function' ? readAllFromDir('receipts') || [] : [];
-      } catch (_) {}
+      } catch (_) { /* handled cleanly as empty report totals */ }
 
       let totalBilled = 0, totalCollected = 0;
       const pending = [];

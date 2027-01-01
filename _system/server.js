@@ -39,6 +39,7 @@ import {
 } from './src/utils/glServerBridge.js';
 import { sendExcelXml, hrmSiteHeader, monthLabel as hrmMonthLabel } from './src/utils/hrmRegisters.js';
 import { calculateProfessionalTax } from './src/utils/hrmCompliance.js';
+import { readLockedMonthsStrict } from './src/utils/periodLockStrict.js';
 
 const SHARED_BACKUP_COLLECTIONS = [
   'bills', 'clients', 'templates', 'products', 'expenses', 'recurring',
@@ -679,14 +680,27 @@ const glCtx = createServerGlContext({
 ensureCoaOnBoot(glCtx);
 migrateLegacyCoaIfEmptyish(glCtx);
 try {
-  const _metaGl = readJSON(META_PATH_GL, {}) || {};
-  // Fresh install mindset: enable engine unless explicitly turned off
-  if (_metaGl.useGlEngine === undefined || _metaGl.useGlEngine === null) {
-    _metaGl.useGlEngine = true;
-    writeJSON(META_PATH_GL, _metaGl);
-    console.log('[gl] Fresh install: meta.useGlEngine = true');
-  } else {
-    console.log('[gl] useGlEngine =', !!_metaGl.useGlEngine);
+  // Never overwrite a corrupt meta.json on boot (preserves lockedMonths & secrets for recovery)
+  let _canBootstrapGl = true;
+  if (fs.existsSync(META_PATH_GL)) {
+    try {
+      const _rawBootMeta = fs.readFileSync(META_PATH_GL, 'utf8');
+      if (_rawBootMeta.trim()) JSON.parse(_rawBootMeta);
+    } catch (corruptErr) {
+      _canBootstrapGl = false;
+      console.error('[gl] meta.json is corrupted on boot — refusing to overwrite:', corruptErr.message);
+    }
+  }
+  if (_canBootstrapGl) {
+    const _metaGl = readJSON(META_PATH_GL, {}) || {};
+    // Fresh install mindset: enable engine unless explicitly turned off
+    if (_metaGl.useGlEngine === undefined || _metaGl.useGlEngine === null) {
+      _metaGl.useGlEngine = true;
+      writeJSON(META_PATH_GL, _metaGl);
+      console.log('[gl] Fresh install: meta.useGlEngine = true');
+    } else {
+      console.log('[gl] useGlEngine =', !!_metaGl.useGlEngine);
+    }
   }
 } catch (e) {
   console.warn('[gl] meta bootstrap', e.message);
@@ -896,35 +910,19 @@ app.get('/api/bills/:id', (req, res) => {
 });
 
 
-function readLockedMonthsStrict(metaFilePath) {
-  let raw;
-  try {
-    raw = fs.readFileSync(metaFilePath, 'utf8');
-  } catch (e) {
-    if (e && e.code === 'ENOENT') return []; // fresh install before meta.json exists
-    throw new Error('Could not read period-lock metadata: ' + (e?.message || 'IO error'));
-  }
-  let meta;
-  try {
-    meta = raw.trim() ? JSON.parse(raw) : {};
-  } catch (e) {
-    throw new Error('Period-lock metadata (meta.json) is corrupted: ' + (e?.message || 'invalid JSON'));
-  }
-  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
-    throw new Error('Period-lock metadata (meta.json) has invalid format.');
-  }
-  if (meta.lockedMonths == null) return [];
-  if (!Array.isArray(meta.lockedMonths)) {
-    throw new Error('Period-lock metadata (lockedMonths) is not an array.');
-  }
-  return meta.lockedMonths;
+function getLockedMonthsForServer(metaFilePath) {
+  return readLockedMonthsStrict({
+    metaFilePath,
+    sqliteReady: isSqliteReady(),
+    sqliteGetMeta: () => sqliteGet('meta', 'app'),
+  });
 }
 
 function assertPeriodNotLocked(dateStr, res) {
   let locked;
   try {
     const metaPath = path.join(DATA_DIR, 'meta.json');
-    locked = readLockedMonthsStrict(metaPath);
+    locked = getLockedMonthsForServer(metaPath);
   } catch (e) {
     console.warn('[period-lock] fail-closed:', e.message);
     res.status(503).json({
@@ -1270,7 +1268,7 @@ app.post('/api/bills', (req, res) => {
   // Period lock: fail-closed check if NEW or EXISTING invoice date falls in a locked month
   let lockedBillMonths;
   try {
-    lockedBillMonths = readLockedMonthsStrict(META_PATH);
+    lockedBillMonths = getLockedMonthsForServer(META_PATH);
   } catch (e) {
     console.warn('[period-lock] fail-closed (bill save):', e.message);
     return res.status(503).json({
@@ -1326,7 +1324,7 @@ app.post('/api/bills', (req, res) => {
         || ['paid', 'partial'].includes(String(beforeBill.status || '').toLowerCase());
       let periodLocked = false;
       try {
-        const locked = readLockedMonthsStrict(path.join(DATA_DIR, 'meta.json'));
+        const locked = getLockedMonthsForServer(path.join(DATA_DIR, 'meta.json'));
         const d = String(beforeBill.invoiceDate || beforeBill.date || beforeBill.data?.details?.invoiceDate || '').slice(0, 7);
         if (d && locked.includes(d)) periodLocked = true;
       } catch (plErr) {

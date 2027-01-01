@@ -27,13 +27,28 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Syntax check server & signing helpers
+      - name: Syntax check server & reliability modules
         run: |
           node --check server.js
+          node --check src/utils/periodLockStrict.js
           node --check src/utils/pfxPdfSigner.js
+          node --check src/utils/pfxSignCore.js
+          node --check src/utils/secretStore.js
+          node --check src/utils/booksHealthCheck.js
+          node --check src/utils/workOrder.js
+          node --check src/utils/msmeAgeing.js
 
-      - name: Run unit & money-path GST regression tests
+      - name: Mandatory ESLint on core reliability & security modules
+        run: npx eslint --max-warnings=0 src/utils/periodLockStrict.js src/utils/secretStore.js src/utils/pfxSignCore.js src/utils/pfxSign.js src/utils/booksHealthCheck.js src/utils/msmeAgeing.js src/utils/workOrder.js src/mailRoutes.js src/components/SystemHealthView.jsx
+
+      - name: Run unit, money-path GST & Phase 1 reliability tests
         run: npm run test:unit
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Install Playwright Firefox
+        run: npx playwright install --with-deps firefox
+
+      - name: Run full Playwright Firefox smoke tests
+        run: node tests/smoke.mjs

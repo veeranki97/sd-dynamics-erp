@@ -115,17 +115,17 @@ The goal is not simply to add more features. The goal is to make everyday busine
 
 See [all releases and full release notes](https://github.com/veeranki97/sd-dynamics-erp/releases).
 
-### Current release: **v2.5.18**
+### Current release: **v2.5.19**
 
-- Windows installer: `SD-Dynamics-Windows-Setup-2.5.18.exe`
-- In-app / offline update package: `SD-Dynamics-v2.5.18-update.zip`
+- Windows installer: `SD-Dynamics-Windows-Setup-2.5.19.exe`
+- In-app / offline update package: `SD-Dynamics-v2.5.19-update.zip`
 
 ## Installation
 
 ### Windows — recommended installer
 
 1. Open the [latest GitHub Release](https://github.com/veeranki97/sd-dynamics-erp/releases/latest).
-2. Expand **Assets** and download `SD-Dynamics-Windows-Setup-2.5.18.exe`. Do not download the automatically generated **Source code** archives as an installer.
+2. Expand **Assets** and download `SD-Dynamics-Windows-Setup-2.5.19.exe`. Do not download the automatically generated **Source code** archives as an installer.
 3. Run the setup file and follow the installation wizard. *(If Node.js LTS is not installed yet, the setup wizard will alert you and open `nodejs.org`.)*
 4. If Windows SmartScreen displays a warning, verify that you downloaded the file from this repository's official Releases page. The installer may be unsigned; do not bypass a warning if the publisher or file source is unexpected.
 5. Keep your existing business-data backup before upgrading an installation that contains live records.

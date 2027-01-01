@@ -736,33 +736,56 @@ export default function GSTReturns() {
 
   useEffect(() => {
     const now = new Date();
+    // GST is filed for the PREVIOUS month (e.g., in Jan 2027 you file Dec 2026)
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     const fy = fyOptions[0];
     if (fy) setFyFilter(fy.value);
-    setYearFilter(String(now.getFullYear()));
-    setMonthFilter(String(now.getMonth()));
-    // Auto-detect current quarter
-    const m = now.getMonth();
+    setYearFilter(String(prev.getFullYear()));
+    setMonthFilter(String(prev.getMonth()));
+    // Auto-detect previous month's quarter
+    const m = prev.getMonth();
     const q = QUARTERS.find(q => q.months.includes(m));
     if (q) setQuarterFilter(q.id);
     loadData();
   }, []);
+
+  const stepMonth = (delta) => {
+    const y = parseInt(yearFilter, 10) || new Date().getFullYear();
+    const m = parseInt(monthFilter, 10);
+    const base = new Date(y, Number.isFinite(m) ? m : new Date().getMonth(), 1);
+    base.setMonth(base.getMonth() + delta);
+    setYearFilter(String(base.getFullYear()));
+    setMonthFilter(String(base.getMonth()));
+  };
+
+  // Timezone-safe YYYY-MM-DD parser (avoids UTC offset shifting month boundaries)
+  const parseYearMonth = (dateVal) => {
+    if (!dateVal) return null;
+    const s = String(dateVal).trim();
+    const m = s.match(/^(\d{4})-(\d{2})/);
+    if (m) return { y: parseInt(m[1], 10), m: parseInt(m[2], 10) - 1 };
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return null;
+    return { y: d.getFullYear(), m: d.getMonth() };
+  };
 
   // ========== Period filtering ==========
   const filterByPeriod = (date) => {
     if (!date) return false;
     if (filterMode === 'fy') {
       const fy = fyOptions.find(f => f.value === fyFilter);
-      return fy ? date >= fy.from && date <= fy.to : true;
+      const iso = String(date).slice(0, 10);
+      return fy ? iso >= fy.from && iso <= fy.to : true;
     } else if (filterMode === 'quarter') {
-      const d = new Date(date);
+      const ym = parseYearMonth(date);
       const q = QUARTERS.find(q => q.id === quarterFilter);
-      if (!q) return false;
-      // Determine the year for the quarter based on FY context
-      const yr = parseInt(yearFilter);
-      return q.months.includes(d.getMonth()) && d.getFullYear() === yr;
+      if (!q || !ym) return false;
+      const yr = parseInt(yearFilter, 10);
+      return q.months.includes(ym.m) && ym.y === yr;
     } else {
-      const d = new Date(date);
-      return d.getFullYear() === parseInt(yearFilter) && d.getMonth() === parseInt(monthFilter);
+      const ym = parseYearMonth(date);
+      if (!ym) return false;
+      return ym.y === parseInt(yearFilter, 10) && ym.m === parseInt(monthFilter, 10);
     }
   };
 
@@ -777,10 +800,10 @@ export default function GSTReturns() {
     const type = bill.invoiceType || 'tax-invoice';
     if (!GST_TYPES.includes(type)) return false;
     if (!bill.data) return false;
-    return filterByPeriod(bill.invoiceDate);
+    return filterByPeriod(bill.invoiceDate || bill.data?.details?.invoiceDate || bill.date);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [bills, filterMode, fyFilter, quarterFilter, monthFilter, yearFilter]);
-  const allFilteredBills = useMemo(() => bills.filter(bill => bill.data && filterByPeriod(bill.invoiceDate)),
+  const allFilteredBills = useMemo(() => bills.filter(bill => bill.data && filterByPeriod(bill.invoiceDate || bill.data?.details?.invoiceDate || bill.date)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bills, filterMode, fyFilter, quarterFilter, monthFilter, yearFilter]);
   const filteredExpenses = useMemo(() => expenses.filter(exp => filterByPeriod(exp.date)),
@@ -1742,12 +1765,26 @@ export default function GSTReturns() {
             </>
           ) : (
             <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => stepMonth(-1)}
+                title="Previous month (auto-rolls year)"
+                style={{ padding: '0.35rem 0.55rem', minWidth: 'auto' }}
+              >‹</button>
               <select className="form-input" value={monthFilter} onChange={e => setMonthFilter(e.target.value)} style={{ width: 'auto' }}>
                 {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
               </select>
               <select className="form-input" value={yearFilter} onChange={e => setYearFilter(e.target.value)} style={{ width: 'auto', minWidth: '80px' }}>
                 {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
               </select>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => stepMonth(1)}
+                title="Next month (auto-rolls year)"
+                style={{ padding: '0.35rem 0.55rem', minWidth: 'auto' }}
+              >›</button>
             </>
           )}
           {/* Filing status — v1.10.18: clickable to toggle. Reported: "in

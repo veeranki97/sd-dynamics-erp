@@ -64,18 +64,26 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
   });
 
   let billedAmount = 0;
+  let billedTaxable = 0;
   const billedByItem = {};
 
   linked.forEach(bill => {
-    billedAmount += Number(bill.totalAmount) || 0;
+    const typ = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
+    const sign = /credit/.test(typ) ? -1 : 1;
+    const gross = Math.abs(Number(bill.totalAmount ?? bill.data?.totals?.total ?? bill.data?.totals?.grandTotal) || 0);
+    const taxable = Math.abs(Number(bill.taxableAmount ?? bill.data?.totals?.taxable ?? bill.data?.totals?.subTotal ?? gross) || 0);
+    billedAmount += sign * gross;
+    billedTaxable += sign * taxable;
     (bill.data?.items || []).forEach(it => {
       const key = (it.description || it.name || '').trim().toLowerCase();
       if (!key) return;
       // Invoice lines use `quantity`; WO lines use `qty` — count both
       const q = Number(it.quantity ?? it.qty) || 0;
-      billedByItem[key] = (billedByItem[key] || 0) + q;
+      billedByItem[key] = (billedByItem[key] || 0) + sign * q;
     });
   });
+  billedAmount = +(billedAmount).toFixed(2);
+  billedTaxable = +(billedTaxable).toFixed(2);
 
   const remainingByItem = (wo.items || []).map(it => {
     const key = (it.description || '').trim().toLowerCase();
@@ -93,41 +101,65 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
     };
   });
 
-  // Committed PO cost (sum of open/issued POs linked to this WO)
+  const isInactiveRecord = (rec) => {
+    if (!rec || rec.deleted || rec.isDeleted || rec.is_deleted) return true;
+    const st = String(rec.status || '').toLowerCase();
+    return st === 'cancelled' || st === 'canceled' || st === 'void' || st === 'reversed';
+  };
+
+  // Committed PO cost (sum of active non-cancelled POs linked to this WO)
   const linkedPOs = (purchaseOrders || []).filter(po => {
-    if (po.status === 'cancelled') return false;
+    if (isInactiveRecord(po)) return false;
     return matchWoId(po.workOrderId, po.workOrderNo);
   });
-  const committedCost = linkedPOs.reduce((s, p) => s + (Number(p.total || p.totalAmount) || 0), 0);
+  const committedCost = +(linkedPOs.reduce((s, p) => s + (Number(p.total || p.totalAmount) || 0), 0)).toFixed(2);
 
-  // Actual Costs (purchases + expenses linked to this WO)
-  const linkedPurchases = (purchases || []).filter(p => matchWoId(p.workOrderId, p.workOrderNo));
-  const purchaseCost = linkedPurchases.reduce((s, p) => s + (Number(p.totalAmount || p.totals?.finalTotal) || 0), 0);
+  // Actual Costs (active purchases + active expenses linked to this WO)
+  const linkedPurchases = (purchases || []).filter(p => !isInactiveRecord(p) && matchWoId(p.workOrderId, p.workOrderNo));
+  const purchaseCost = +(linkedPurchases.reduce((s, p) => s + (Number(p.totalAmount || p.totals?.finalTotal) || 0), 0)).toFixed(2);
+  const purchaseCostTaxable = +(linkedPurchases.reduce((s, p) => {
+    const gross = Number(p.totalAmount || p.totals?.finalTotal) || 0;
+    const tax = Number(p.totalTax || p.taxAmount || p.totals?.totalTax) || 0;
+    const tx = Number(p.taxableAmount ?? p.taxable ?? p.totals?.taxable ?? p.totals?.subTotal);
+    return s + (Number.isFinite(tx) && tx > 0 ? tx : Math.max(0, gross - tax));
+  }, 0)).toFixed(2);
 
-  const linkedExpenses = (expenses || []).filter(e => matchWoId(e.workOrderId, e.workOrderNo));
-  const expenseCost = linkedExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const linkedExpenses = (expenses || []).filter(e => !isInactiveRecord(e) && matchWoId(e.workOrderId, e.workOrderNo));
+  const expenseCost = +(linkedExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)).toFixed(2);
+  const expenseCostTaxable = +(linkedExpenses.reduce((s, e) => {
+    const amt = Number(e.amount) || 0;
+    const gst = Number(e.gstAmount || e.tax || 0) || 0;
+    return s + (e.amountIncludesGst ? Math.max(0, amt - gst) : amt);
+  }, 0)).toFixed(2);
 
   const actualCost = +(purchaseCost + expenseCost).toFixed(2);
+  const actualCostTaxable = +(purchaseCostTaxable + expenseCostTaxable).toFixed(2);
   const totalCost = actualCost > 0 ? actualCost : committedCost;
   const projectedProfit = +(billedAmount - totalCost).toFixed(2);
   const costOverrun = (Number(wo.approvedBudget) || 0) > 0 && totalCost > (Number(wo.approvedBudget) || 0);
 
-  // Open PO value (not fully billed/received/cancelled)
+  // Open PO value (subtract partially billed/received amounts when available)
   const openPOs = linkedPOs.filter(po => {
     const st = String(po.status || po.billingStatus || '').toLowerCase();
-    if (/cancel/.test(st)) return false;
     if (/fully.?billed|fully.?received|closed|complete/.test(st)) return false;
     return true;
   });
-  const openPO = +(openPOs.reduce((s, p) => s + (Number(p.total || p.totalAmount) || 0), 0)).toFixed(2);
+  const openPO = +(openPOs.reduce((s, p) => {
+    const poTot = Number(p.total || p.totalAmount) || 0;
+    const alreadyDone = Number(p.billedAmount ?? p.receivedAmount ?? 0) || 0;
+    return s + Math.max(0, poTot - alreadyDone);
+  }, 0)).toFixed(2);
 
-  // Job margin = Billed − Purchases − Expenses (committed PO is informational only)
-  const margin = +(billedAmount - purchaseCost - expenseCost).toFixed(2);
+  // Job margin (gross and taxable basis) — committed PO stays separate as projectedProfit
+  const margin = +(billedAmount - actualCost).toFixed(2);
+  const marginTaxable = +(billedTaxable - actualCostTaxable).toFixed(2);
   const marginPct = billedAmount > 0 ? +((margin / billedAmount) * 100).toFixed(1) : null;
+  const marginTaxablePct = billedTaxable > 0 ? +((marginTaxable / billedTaxable) * 100).toFixed(1) : null;
 
-  const remaining = Math.max(0, (Number(wo.approvedBudget) || 0) - billedAmount);
+  const remaining = Math.max(0, +((Number(wo.approvedBudget) || 0) - billedAmount).toFixed(2));
   return {
     billedAmount,
+    billedTaxable,
     remaining,
     linkedInvoiceIds: linked.map(b => b.id),
     linkedInvoices: linked,
@@ -138,12 +170,17 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
     openPOCount: openPOs.length,
     purchases: purchaseCost,
     purchaseCost,
+    purchaseCostTaxable,
     expenses: expenseCost,
     expenseCost,
+    expenseCostTaxable,
     actualCost,
-    projectedProfit: margin,
+    actualCostTaxable,
+    projectedProfit,
     margin,
+    marginTaxable,
     marginPct,
+    marginTaxablePct,
     costOverrun,
   };
 }
