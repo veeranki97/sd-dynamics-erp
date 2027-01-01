@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { getCountryConfig, isValidIndianGSTIN, getStateCode, getStatesForCountry, validateTaxId, detectCountryFromBrowser, getCountriesForRegion, PAPER_SIZES } from '../utils';
+import { decodeIndianGSTIN, normalizeGstinInput } from '../utils/gstinDecode';
 import { getRegionMode } from '../store';
 import { toast } from './Toast';
 
@@ -71,15 +72,64 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
   const cc = getCountryConfig(form.country);
   const stateOptions = getStatesForCountry(form.country);
 
-  const normalizedFormGstin = String(form.gstin || '').trim().toUpperCase();
+  const isIndiaClient = !form.country || form.country === 'India' || String(form.country).toUpperCase() === 'IN';
+  const normalizedFormGstin = isIndiaClient
+    ? normalizeGstinInput(form.gstin, { maxLen: 20 })
+    : String(form.gstin || '').trim().toUpperCase();
+  const decodedGstin = isIndiaClient ? decodeIndianGSTIN(form.gstin) : null;
+
   const duplicateGstinClient = normalizedFormGstin
     ? (existingClients || []).find((c) => {
         if (!c) return false;
         if (isEditing && client?.id && String(c.id || '') === String(client.id)) return false;
         if (c.isVendor || c.type === 'vendor' || c.partyType === 'vendor') return false;
-        return String(c.gstin || '').trim().toUpperCase() === normalizedFormGstin;
+        return normalizeGstinInput(c.gstin, { maxLen: 20 }) === normalizedFormGstin;
       })
     : null;
+
+  const matchingVendorByGstin = (!duplicateGstinClient && isIndiaClient && normalizedFormGstin.length === 15)
+    ? (existingClients || []).find((c) => {
+        if (!c) return false;
+        if (!(c.isVendor || c.type === 'vendor' || c.partyType === 'vendor')) return false;
+        return normalizeGstinInput(c.gstin, { maxLen: 20 }) === normalizedFormGstin;
+      })
+    : null;
+
+  const applyGstinInput = (rawValue) => {
+    if (isIndiaClient) {
+      const cleaned = normalizeGstinInput(rawValue, { maxLen: 15 });
+      const info = decodeIndianGSTIN(cleaned);
+      setForm(prev => ({
+        ...prev,
+        gstin: cleaned,
+        country: prev.country || 'India',
+        ...(info.stateName ? { state: info.stateName } : {}),
+        ...(info.pan ? { pan: info.pan } : {}),
+      }));
+    } else {
+      setForm(prev => ({ ...prev, gstin: String(rawValue || '').toUpperCase().trim() }));
+    }
+    if (taxIdWarning) setTaxIdWarning('');
+  };
+
+  const fillFromVendorMatch = (v) => {
+    if (!v) return;
+    const info = decodeIndianGSTIN(v.gstin || form.gstin);
+    setForm(prev => ({
+      ...prev,
+      name: prev.name || v.name || '',
+      parentGroup: prev.parentGroup || v.parentGroup || '',
+      address: prev.address || v.address || '',
+      city: prev.city || v.city || '',
+      pin: prev.pin || v.pin || '',
+      state: prev.state || v.state || info.stateName || '',
+      pan: prev.pan || v.pan || info.pan || '',
+      phone: prev.phone || v.phone || '',
+      email: prev.email || v.email || '',
+      msme: prev.msme || v.msme || '',
+    }));
+    toast(`Filled details from saved vendor: ${v.name || 'Vendor'}`, 'success', 2600);
+  };
 
   const handleTaxIdBlur = () => {
     const result = validateTaxId(form.country, form.gstin);
@@ -223,38 +273,105 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
           </div>
         </div>
 
-        {/* Row 4: GSTIN | Credit Limit | Phone */}
+        {/* Row 4: GSTIN | PAN | MSME / Udyam */}
         <div style={grid3}>
           <div className="form-group" style={cell}>
             <label className="form-label">{cc.taxIdLabel}</label>
             <input type="text" className="form-input"
-              style={duplicateGstinClient ? { borderColor: '#dc2626' } : (taxIdWarning ? { borderColor: '#f59e0b' } : undefined)}
+              style={
+                duplicateGstinClient || (decodedGstin && decodedGstin.length === 15 && !decodedGstin.valid)
+                  ? { borderColor: '#dc2626' }
+                  : decodedGstin?.valid
+                    ? { borderColor: '#059669' }
+                    : (taxIdWarning ? { borderColor: '#f59e0b' } : undefined)
+              }
               value={form.gstin} disabled={!!lockedFields} readOnly={!!lockedFields}
-              onChange={e => {
-                const g = e.target.value.toUpperCase();
-                const code = g.replace(/[^0-9A-Z]/g, '').slice(0, 2);
-                const STATE_BY_GST = {
-                  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
-                  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
-                  '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
-                  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
-                  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
-                  '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa', '32': 'Kerala', '33': 'Tamil Nadu',
-                  '34': 'Puducherry', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh'
-                };
-                const st = STATE_BY_GST[code];
-                setForm(prev => ({ ...prev, gstin: g, ...(st ? { state: st } : {}) }));
-                if (taxIdWarning) setTaxIdWarning('');
+              onChange={e => applyGstinInput(e.target.value)}
+              onPaste={e => {
+                if (!isIndiaClient || lockedFields) return;
+                const pasted = e.clipboardData?.getData('text');
+                if (pasted) {
+                  e.preventDefault();
+                  const cleaned = normalizeGstinInput(pasted, { maxLen: 15 });
+                  applyGstinInput(cleaned);
+                  const info = decodeIndianGSTIN(cleaned);
+                  if (info.valid) {
+                    toast(`Decoded GSTIN · ${info.stateName || info.stateCode} · PAN: ${info.pan}${info.entityType ? ` (${info.entityType})` : ''}`, 'success', 3000);
+                  } else if (info.length === 15 && info.error) {
+                    toast(info.error, 'warning', 4000);
+                  }
+                }
               }}
               onBlur={handleTaxIdBlur}
-              placeholder={cc.taxIdPlaceholder} maxLength={20} />
+              placeholder={isIndiaClient ? 'Paste 15-char GSTIN — auto-fills State & PAN' : cc.taxIdPlaceholder}
+              maxLength={isIndiaClient ? 20 : 20} />
             {duplicateGstinClient && (
               <small style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: 600, display: 'block', marginTop: '0.2rem' }}>
                 ⛔ Client already exists with this GSTIN: {duplicateGstinClient.name}
               </small>
             )}
-            {!duplicateGstinClient && taxIdWarning && <small style={{ color: '#d97706', fontSize: '0.7rem', display: 'block', marginTop: '0.2rem' }}>⚠ {taxIdWarning}</small>}
+            {!duplicateGstinClient && isIndiaClient && decodedGstin && decodedGstin.length >= 2 && (
+              <small style={{
+                color: decodedGstin.valid ? '#047857' : decodedGstin.length === 15 ? '#dc2626' : '#64748b',
+                fontSize: '0.7rem', lineHeight: 1.35, display: 'block', marginTop: '0.22rem',
+              }}>
+                {decodedGstin.valid ? (
+                  <>
+                    ✓ {decodedGstin.stateName || `Code ${decodedGstin.stateCode}`} ({decodedGstin.stateCode})
+                    {decodedGstin.pan ? <> · PAN: <strong>{decodedGstin.pan}</strong></> : null}
+                    {decodedGstin.entityType ? ` · ${decodedGstin.entityType}` : ''}
+                    {decodedGstin.regNumber ? ` · Reg #${decodedGstin.regNumber}` : ''}
+                  </>
+                ) : decodedGstin.length === 15 ? (
+                  <>
+                    ⚠ {decodedGstin.error}
+                    {decodedGstin.stateName ? ` (${decodedGstin.stateName})` : ''}
+                    {decodedGstin.pan ? <> · PAN: <strong>{decodedGstin.pan}</strong></> : null}
+                  </>
+                ) : (
+                  <>
+                    {decodedGstin.stateName ? `${decodedGstin.stateName} (${decodedGstin.stateCode}) · ` : ''}
+                    {decodedGstin.pan ? `PAN: ${decodedGstin.pan} · ` : ''}
+                    {decodedGstin.length}/15 chars
+                  </>
+                )}
+              </small>
+            )}
+            {matchingVendorByGstin && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => fillFromVendorMatch(matchingVendorByGstin)}
+                style={{ marginTop: '0.3rem', padding: '0.2rem 0.5rem', fontSize: '0.7rem' }}
+              >
+                Fill details from saved vendor: {matchingVendorByGstin.name}
+              </button>
+            )}
+            {!duplicateGstinClient && (!isIndiaClient || !decodedGstin || decodedGstin.length < 2) && taxIdWarning && (
+              <small style={{ color: '#d97706', fontSize: '0.7rem', display: 'block', marginTop: '0.2rem' }}>⚠ {taxIdWarning}</small>
+            )}
+            {!duplicateGstinClient && isIndiaClient && decodedGstin?.valid && !form.name.trim() && (
+              <small style={{ color: '#64748b', fontSize: '0.67rem', display: 'block', marginTop: '0.15rem' }}>
+                Legal name &amp; address require GST portal (CAPTCHA) — enter once to save.
+              </small>
+            )}
           </div>
+          <div className="form-group" style={cell}>
+            <label className="form-label">PAN {decodedGstin?.pan ? '(auto from GSTIN)' : '(optional)'}</label>
+            <input type="text" className="form-input" value={form.pan || ''} maxLength={10}
+              onChange={e => setForm(prev => ({ ...prev, pan: e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '') }))}
+              placeholder="ABCDE1234F" />
+          </div>
+          <div className="form-group" style={cell}>
+            <label className="form-label">MSME / Udyam (optional)</label>
+            <input type="text" className="form-input" value={form.msme || ''}
+              onChange={e => setForm(prev => ({ ...prev, msme: e.target.value.toUpperCase() }))}
+              placeholder="UDYAM-XX-00-0000000" />
+          </div>
+        </div>
+
+        {/* Row 5: Credit Limit | Phone | Email */}
+        <div style={grid3}>
           <div className="form-group" style={cell}>
             <label className="form-label">Credit Limit (₹)</label>
             <input type="number" className="form-input" value={form.creditLimit || ''}
@@ -262,26 +379,20 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
               placeholder="Optional" min="0" step="1" />
           </div>
           <div className="form-group" style={cell}>
-            <label className="form-label">PAN (optional)</label>
-            <input type="text" className="form-input" value={form.pan || ''} maxLength={10}
-              onChange={e => setForm(prev => ({ ...prev, pan: e.target.value.toUpperCase() }))}
-              placeholder="ABCDE1234F" />
-          </div>
-          <div className="form-group" style={cell}>
-            <label className="form-label">MSME / Udyam (optional)</label>
-            <input type="text" className="form-input" value={form.msme || ''}
-              onChange={e => setForm(prev => ({ ...prev, msme: e.target.value }))}
-              placeholder="UDYAM-XX-00-0000000" />
-          </div>
-          <div className="form-group" style={cell}>
             <label className="form-label">Phone</label>
             <input type="tel" className="form-input" value={form.phone}
               onChange={e => setForm(prev => ({ ...prev, phone: e.target.value }))}
               placeholder="+91 98765 43210" />
           </div>
+          <div className="form-group" style={cell}>
+            <label className="form-label">Email</label>
+            <input type="email" className="form-input" value={form.email}
+              onChange={e => setForm(prev => ({ ...prev, email: e.target.value }))}
+              placeholder="client@example.com" />
+          </div>
         </div>
 
-        {/* Row 5: Payment Terms | TDS | Service Type — same line under GST */}
+        {/* Row 6: Payment Terms | TDS | Service Type */}
         <div style={grid3}>
           <div className="form-group" style={cell}>
             <label className="form-label">Payment Terms</label>
@@ -311,14 +422,6 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
               <option value="AMC" /><option value="Consulting" /><option value="Transport" />
             </datalist>
           </div>
-        </div>
-
-        {/* Row 6: Email full */}
-        <div className="form-group" style={full}>
-          <label className="form-label">Email</label>
-          <input type="email" className="form-input" value={form.email}
-            onChange={e => setForm(prev => ({ ...prev, email: e.target.value }))}
-            placeholder="client@example.com" />
         </div>
 
         {form.country === 'India' && (

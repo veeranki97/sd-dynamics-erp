@@ -10,7 +10,8 @@ import {
   getAllClients, saveClient, deleteClient, 
   getAllPurchases, getAllExpenses, getProfile 
 } from '../store';
-import { formatCurrency, isValidIndianGSTIN } from '../utils';
+import { formatCurrency, isValidIndianGSTIN, getStateCode, getStatesForCountry } from '../utils';
+import { decodeIndianGSTIN, normalizeGstinInput } from '../utils/gstinDecode';
 import { getPrintSettings, drawUniversalDocHeader, drawUniversalSignatureBox, drawUniversalDocFooter } from '../utils/printSettings';
 import { openWhatsAppShare } from '../utils/share';
 import { confirmAction } from './ConfirmModal';
@@ -35,16 +36,6 @@ const STATUS_COLORS = {
   partial: { label: 'Partial', color: '#8b5cf6', bg: '#f5f3ff' },
   paid:    { label: 'Paid',    color: '#059669', bg: '#ecfdf5' },
   overdue: { label: 'Overdue', color: '#dc2626', bg: '#fef2f2' },
-};
-
-const STATE_BY_CODE = {
-  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
-  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
-  '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
-  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
-  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
-  '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa', '32': 'Kerala', '33': 'Tamil Nadu',
-  '34': 'Puducherry', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh'
 };
 
 const emptyVendorForm = {
@@ -635,29 +626,88 @@ export default function VendorsView() {
     if (locked) toast('Name, GSTIN and State locked — this vendor has purchase bills. Phone/email/notes still editable.', 'info');
   };
 
-  const handleGstinChange = (raw) => {
-    const val = raw.toUpperCase().trim();
-    const patch = { gstin: val };
-    if (val.length >= 2 && STATE_BY_CODE[val.slice(0, 2)]) {
-      patch.state = STATE_BY_CODE[val.slice(0, 2)];
+  const decodedVendorGstin = useMemo(() => decodeIndianGSTIN(formVendor.gstin), [formVendor.gstin]);
+  const indiaStates = useMemo(() => getStatesForCountry('India'), []);
+
+  const duplicateVendorByGstin = useMemo(() => {
+    const g = normalizeGstinInput(formVendor.gstin, { maxLen: 15 });
+    if (g.length !== 15) return null;
+    return (vendors || []).find(v => {
+      if (!v) return false;
+      if (editingVendorId && String(v.id || '') === String(editingVendorId)) return false;
+      return normalizeGstinInput(v.gstin, { maxLen: 15 }) === g;
+    }) || null;
+  }, [vendors, formVendor.gstin, editingVendorId]);
+
+  const handleGstinChange = (raw, { fromPaste = false } = {}) => {
+    const cleaned = normalizeGstinInput(raw, { maxLen: 15 });
+    const info = decodeIndianGSTIN(cleaned);
+    const patch = { gstin: cleaned };
+    if (info.stateName) patch.state = info.stateName;
+    if (info.pan) patch.pan = info.pan;
+
+    // Also auto-fill empty vendor fields from any past Purchase Bill with the same GSTIN
+    let matchedBill = null;
+    if (cleaned.length === 15) {
+      matchedBill = (purchases || []).find(p => {
+        if (!p || p.is_deleted || p.deleted) return false;
+        const pg = normalizeGstinInput(p.vendorGstin || p.supplierGstin || p.data?.vendor?.gstin || '', { maxLen: 15 });
+        return pg === cleaned;
+      }) || null;
     }
-    if (val.length >= 12) {
-      const derivedPan = val.slice(2, 12);
-      if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(derivedPan)) patch.pan = derivedPan;
+
+    setFormVendor(prev => {
+      const next = { ...prev, ...patch };
+      if (matchedBill) {
+        if (!next.name) next.name = matchedBill.vendorName || matchedBill.supplierName || matchedBill.data?.vendor?.name || '';
+        if (!next.address) next.address = matchedBill.vendorAddress || matchedBill.data?.vendor?.address || '';
+        if (!next.city) next.city = matchedBill.vendorCity || matchedBill.data?.vendor?.city || '';
+        if (!next.pin) next.pin = matchedBill.vendorPin || matchedBill.data?.vendor?.pin || '';
+        if (!next.phone) next.phone = matchedBill.vendorPhone || matchedBill.data?.vendor?.phone || '';
+        if (!next.email) next.email = matchedBill.vendorEmail || matchedBill.data?.vendor?.email || '';
+      }
+      return next;
+    });
+
+    if (fromPaste) {
+      if (info.valid) {
+        const extra = matchedBill ? ` · Auto-filled from past bill (${matchedBill.vendorName || matchedBill.supplierName || ''})` : '';
+        toast(`Decoded GSTIN · ${info.stateName || info.stateCode} · PAN: ${info.pan}${info.entityType ? ` (${info.entityType})` : ''}${extra}`, 'success', 3400);
+      } else if (info.length === 15 && info.error) {
+        toast(info.error, 'warning', 4000);
+      }
     }
-    setFormVendor(prev => ({ ...prev, ...patch }));
   };
 
   const handleSaveVendor = async (e) => {
     e.preventDefault();
     if (!formVendor.name.trim()) { toast('Vendor Name is required', 'warning'); return; }
-    if (formVendor.gstin && String(formVendor.gstin).trim()) {
-      const gv = isValidIndianGSTIN(formVendor.gstin);
+    const cleanGstin = normalizeGstinInput(formVendor.gstin, { maxLen: 15 });
+    if (cleanGstin) {
+      const gv = isValidIndianGSTIN(cleanGstin);
       if (!gv.valid) { toast(gv.message || 'Invalid GSTIN', 'warning'); return; }
+      const codeFromGstin = cleanGstin.slice(0, 2);
+      const codeFromState = getStateCode(formVendor.state);
+      if (codeFromState && String(codeFromState).padStart(2, '0') !== String(codeFromGstin).padStart(2, '0')) {
+        toast(`GSTIN state code ${codeFromGstin} does not match state "${formVendor.state}" (expected ${codeFromState}).`, 'error', 5500);
+        return;
+      }
+      if (duplicateVendorByGstin) {
+        toast(`Vendor with GSTIN ${cleanGstin} already exists (${duplicateVendorByGstin.name || 'existing vendor'}).`, 'error', 5500);
+        return;
+      }
     }
 
     try {
-      const payload = { ...formVendor, isVendor: true, type: 'vendor', partyType: 'vendor' };
+      const info = cleanGstin ? decodeIndianGSTIN(cleanGstin) : null;
+      const payload = {
+        ...formVendor,
+        gstin: cleanGstin,
+        pan: (formVendor.pan || info?.pan || '').toUpperCase().trim(),
+        isVendor: true,
+        type: 'vendor',
+        partyType: 'vendor',
+      };
       delete payload._identityLocked;
       if (editingVendorId) payload.id = editingVendorId;
       if (!editingVendorId && !(payload.partyCode || payload.vendorCode)) {
@@ -1121,21 +1171,74 @@ export default function VendorsView() {
                   <input 
                     type="text" 
                     className="form-input" 
-                    maxLength={15} 
-                    placeholder="37AAAAA0000A1Z5"
+                    maxLength={20} 
+                    placeholder="Paste 15-char GSTIN — auto-fills State & PAN"
+                    style={
+                      duplicateVendorByGstin || (decodedVendorGstin.length === 15 && !decodedVendorGstin.valid)
+                        ? { borderColor: '#dc2626' }
+                        : decodedVendorGstin.valid
+                          ? { borderColor: '#059669' }
+                          : undefined
+                    }
                     value={formVendor.gstin} disabled={!!formVendor._identityLocked} readOnly={!!formVendor._identityLocked} 
-                    onChange={e => handleGstinChange(e.target.value)} 
+                    onChange={e => handleGstinChange(e.target.value)}
+                    onPaste={e => {
+                      if (formVendor._identityLocked) return;
+                      const pasted = e.clipboardData?.getData('text');
+                      if (pasted) {
+                        e.preventDefault();
+                        handleGstinChange(pasted, { fromPaste: true });
+                      }
+                    }}
                   />
+                  {duplicateVendorByGstin && (
+                    <small style={{ color: '#dc2626', fontSize: '0.7rem', fontWeight: 600, display: 'block', marginTop: '0.2rem' }}>
+                      ⛔ Vendor already exists: {duplicateVendorByGstin.name}
+                    </small>
+                  )}
+                  {!duplicateVendorByGstin && decodedVendorGstin.length >= 2 && (
+                    <small style={{
+                      color: decodedVendorGstin.valid ? '#047857' : decodedVendorGstin.length === 15 ? '#dc2626' : '#64748b',
+                      fontSize: '0.68rem', lineHeight: 1.35, display: 'block', marginTop: '0.22rem',
+                    }}>
+                      {decodedVendorGstin.valid ? (
+                        <>
+                          ✓ {decodedVendorGstin.stateName || `Code ${decodedVendorGstin.stateCode}`} ({decodedVendorGstin.stateCode})
+                          {decodedVendorGstin.pan ? <> · PAN: <strong>{decodedVendorGstin.pan}</strong></> : null}
+                          {decodedVendorGstin.entityType ? ` · ${decodedVendorGstin.entityType}` : ''}
+                          {decodedVendorGstin.tds194cRate ? ` · 194C: ${decodedVendorGstin.tds194cRate}` : ''}
+                          {decodedVendorGstin.regNumber ? ` · Reg #${decodedVendorGstin.regNumber}` : ''}
+                        </>
+                      ) : decodedVendorGstin.length === 15 ? (
+                        <>
+                          ⚠ {decodedVendorGstin.error}
+                          {decodedVendorGstin.stateName ? ` (${decodedVendorGstin.stateName})` : ''}
+                          {decodedVendorGstin.pan ? <> · PAN: <strong>{decodedVendorGstin.pan}</strong></> : null}
+                        </>
+                      ) : (
+                        <>
+                          {decodedVendorGstin.stateName ? `${decodedVendorGstin.stateName} (${decodedVendorGstin.stateCode}) · ` : ''}
+                          {decodedVendorGstin.pan ? `PAN: ${decodedVendorGstin.pan} · ` : ''}
+                          {decodedVendorGstin.length}/15 chars
+                        </>
+                      )}
+                    </small>
+                  )}
+                  {!duplicateVendorByGstin && decodedVendorGstin.valid && !formVendor.name.trim() && (
+                    <small style={{ color: '#64748b', fontSize: '0.66rem', display: 'block', marginTop: '0.15rem' }}>
+                      Legal name &amp; address require GST portal (CAPTCHA) — enter once to save.
+                    </small>
+                  )}
                 </div>
                 <div className="form-group">
-                  <label className="form-label">PAN (10 Digits)</label>
+                  <label className="form-label">PAN {decodedVendorGstin.pan ? '(auto from GSTIN)' : '(10 Digits)'}</label>
                   <input 
                     type="text" 
                     className="form-input" 
                     maxLength={10} 
                     placeholder="AAAAA0000A"
                     value={formVendor.pan} 
-                    onChange={e => setFormVendor({ ...formVendor, pan: e.target.value.toUpperCase().trim() })} 
+                    onChange={e => setFormVendor({ ...formVendor, pan: e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '') })} 
                   />
                 </div>
                 <div className="form-group">
@@ -1165,11 +1268,15 @@ export default function VendorsView() {
                   <input 
                     type="text" 
                     className="form-input" 
+                    list="sd-vendor-states"
                     placeholder="Andhra Pradesh"
                     value={formVendor.state}
                     disabled={!!formVendor._identityLocked}
                     onChange={e => setFormVendor({ ...formVendor, state: e.target.value })} 
                   />
+                  <datalist id="sd-vendor-states">
+                    {indiaStates.map(st => <option key={st} value={st} />)}
+                  </datalist>
                 </div>
                 <div className="form-group">
                   <label className="form-label">City / District</label>
@@ -1260,7 +1367,7 @@ export default function VendorsView() {
 
               <div className="flex gap-2 justify-end mt-4">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">
+                <button type="submit" className="btn btn-primary" disabled={!!duplicateVendorByGstin}>
                   {editingVendorId ? 'Update Vendor' : 'Save Vendor'}
                 </button>
               </div>
