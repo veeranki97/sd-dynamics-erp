@@ -192,7 +192,13 @@ try {
   await dismissFirstRun(page);
 
   // ---- Purchase bill: suggestions ---------------------------------------
-  await page.getByText('Purchases', { exact: false }).first().click();
+  // Click the actual "Purchase Bills" nav item (expand group header first if collapsed)
+  const pbLink = page.getByText('Purchase Bills', { exact: true }).first();
+  if (!(await pbLink.isVisible().catch(() => false))) {
+    await page.getByText('Purchases & Expenses', { exact: false }).first().click();
+    await sleep(400);
+  }
+  await pbLink.click();
   await sleep(1400);
   await page.getByRole('button', { name: /add purchase/i }).first().click();
   await sleep(1200);

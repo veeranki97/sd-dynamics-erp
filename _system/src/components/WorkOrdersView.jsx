@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Plus, Trash2, ClipboardList, Search, X, Target, IndianRupee, TrendingUp, Mail, FolderKanban, FileText, ShoppingCart, Receipt, Wallet, CalendarDays, Building2 } from 'lucide-react';
 import {
-  getAllWorkOrders, getAllExpenses, getAllPurchases, getAllPurchaseOrders, saveWorkOrder, deleteWorkOrder,
+  getAllWorkOrders, getAllExpenses, saveExpense, getAllPurchases, getAllPurchaseOrders, saveWorkOrder, deleteWorkOrder,
   getAllBillsSlim, getAllClients, getAllCostCenters, getAllProducts,
 } from '../store';
 import { calcWOUsage, emptyWOItem, calcItemAmount, deriveWOStatus, resolveWoCostCenter, resolveWoSite } from '../utils/workOrder';
@@ -173,6 +173,90 @@ export default function WorkOrdersView({ onConvertToInvoice, onOpenInvoice }) {
   const [expenses, setExpenses] = useState([]);
   const [dossierWo, setDossierWo] = useState(null);
   const [dossierTab, setDossierTab] = useState('invoices');
+  const [showPreWoPicker, setShowPreWoPicker] = useState(false);
+  const [preWoShowAll, setPreWoShowAll] = useState(false);
+  const [selectedPreWoIds, setSelectedPreWoIds] = useState([]);
+  const [linkingPreWo, setLinkingPreWo] = useState(false);
+  const [renderNowMs] = useState(() => Date.now());
+
+  const isUnlinkedActiveExpense = (exp) => {
+    if (!exp || exp.deleted || exp.isDeleted || exp.is_deleted) return false;
+    const st = String(exp.status || '').toLowerCase();
+    if (st === 'cancelled' || st === 'canceled' || st === 'void' || st === 'reversed') return false;
+    return !String(exp.workOrderId || exp.woId || exp.woNumber || '').trim();
+  };
+
+  const expenseMatchesWo = (exp, wo) => {
+    if (!exp || !wo) return false;
+    const norm = (v) => String(typeof v === 'object' ? (v?.name || v?.label || '') : (v || '')).trim().toLowerCase();
+    const woSite = norm(resolveWoSite(wo) || wo.site);
+    const woCc = norm(wo.costCenterId || resolveWoCostCenter(wo));
+    const woClient = norm(wo.clientName || wo.client);
+    const eSite = norm(exp.site);
+    const eCc = norm(exp.costCenterId);
+    const eText = norm([exp.description, exp.note, exp.vendorName, exp.payee].filter(Boolean).join(' '));
+    if (woSite && woSite !== 'main site' && eSite && (eSite === woSite || eSite.includes(woSite) || woSite.includes(eSite))) return true;
+    if (woCc && eCc && eCc === woCc) return true;
+    if (woClient && woClient.length >= 4 && eText.includes(woClient)) return true;
+    return false;
+  };
+
+  const unlinkedExpensesAll = (expenses || []).filter(isUnlinkedActiveExpense);
+  const unlinkedBySite = (() => {
+    const map = new Map();
+    for (const e of unlinkedExpensesAll) {
+      const siteLabel = String(typeof e.site === 'object' ? (e.site?.name || '') : (e.site || '')).trim() || 'Untagged';
+      const cur = map.get(siteLabel) || { site: siteLabel, total: 0, count: 0, oldestDays: 0 };
+      cur.total += Number(e.amount) || 0;
+      cur.count += 1;
+      const dMs = Date.parse(e.date || e.expenseDate || '');
+      if (Number.isFinite(dMs)) {
+        const age = Math.max(0, Math.floor((renderNowMs - dMs) / 86400000));
+        if (age > cur.oldestDays) cur.oldestDays = age;
+      }
+      map.set(siteLabel, cur);
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total);
+  })();
+  const unlinkedTotal = +(unlinkedExpensesAll.reduce((s, e) => s + (Number(e.amount) || 0), 0)).toFixed(2);
+
+  const openPreWoLinker = (wo) => {
+    const matched = unlinkedExpensesAll.filter(e => expenseMatchesWo(e, wo)).map(e => e.id);
+    setSelectedPreWoIds(matched);
+    setPreWoShowAll(matched.length === 0);
+    setShowPreWoPicker(true);
+  };
+
+  const handleLinkPreWoExpenses = async () => {
+    if (!dossierWo || selectedPreWoIds.length === 0) return;
+    setLinkingPreWo(true);
+    try {
+      const targetId = dossierWo.id;
+      const targetNo = dossierWo.woNumber || dossierWo.id;
+      const woSite = String(typeof dossierWo.site === 'object' ? (dossierWo.site?.name || '') : (resolveWoSite(dossierWo) || dossierWo.site || '')).trim();
+      const woCc = String(dossierWo.costCenterId || resolveWoCostCenter(dossierWo) || '').trim();
+      const idSet = new Set(selectedPreWoIds);
+      const toLink = unlinkedExpensesAll.filter(e => idSet.has(e.id));
+      await Promise.all(toLink.map(exp => saveExpense({
+        ...exp,
+        workOrderId: targetId,
+        workOrderNo: targetNo,
+        site: exp.site || woSite || '',
+        costCenterId: exp.costCenterId || woCc || '',
+      })));
+      const fresh = await getAllExpenses();
+      setExpenses(fresh || []);
+      const linkedSum = toLink.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      toast(`Linked ${toLink.length} pre-WO expense(s) (${formatCurrency(linkedSum)}) to ${targetNo}`, 'success');
+      setShowPreWoPicker(false);
+      setSelectedPreWoIds([]);
+      setDossierTab('expenses');
+    } catch (err) {
+      toast(err?.message || 'Failed to link expenses', 'error');
+    } finally {
+      setLinkingPreWo(false);
+    }
+  };
   const [emailPrompt, setEmailPrompt] = useState(null);
   const [emailPromptValue, setEmailPromptValue] = useState('');
   const [woSearch, setWoSearch] = useState('');
@@ -767,6 +851,45 @@ const updateItem = (idx, field, value) => {
         </div>
       </div>
 
+      {unlinkedExpensesAll.length > 0 && (
+        <div className="glass-panel" style={{
+          marginBottom: '0.5rem',
+          padding: '0.5rem 0.75rem',
+          border: '1px solid #fde68a',
+          background: 'rgba(245, 158, 11, 0.08)',
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '0.45rem 0.7rem',
+          fontSize: '0.78rem',
+        }}>
+          <span style={{ fontWeight: 700, color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Wallet size={14} />
+            Pre-WO / Unlinked Expenses: {formatCurrency(unlinkedTotal)} ({unlinkedExpensesAll.length})
+          </span>
+          {unlinkedBySite.slice(0, 6).map(s => (
+            <span
+              key={s.site}
+              title={`Click a Work Order below to link pre-WO spend for ${s.site}`}
+              style={{
+                padding: '0.15rem 0.5rem',
+                borderRadius: 999,
+                background: 'var(--surface, #fff)',
+                border: '1px solid #fcd34d',
+                color: '#78350f',
+                fontSize: '0.72rem',
+                fontWeight: 600,
+              }}
+            >
+              {s.site}: {formatCurrency(s.total)} ({s.count}{s.oldestDays > 0 ? ` · ${s.oldestDays}d` : ''})
+            </span>
+          ))}
+          <span style={{ marginLeft: 'auto', fontSize: '0.71rem', color: '#92400e' }}>
+            Open a Work Order dossier to link in 1 click
+          </span>
+        </div>
+      )}
+
       <div className="list-module-toolbar glass-panel" style={{ marginBottom: '0.5rem', padding: '0.45rem 0.65rem' }}>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'nowrap', alignItems: 'center', width: '100%' }}>
           <div className="search-box" style={{ flex: '1 1 auto', minWidth: 120, maxWidth: 'none', width: 'auto' }}>
@@ -1103,9 +1226,117 @@ ${vars.companyName}`,
                 <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigateCreatePoFromWo(dossierWo)}>Create PO</button>
               )}
               <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigateCreateExpenseFromWo(dossierWo)}>Create Expense</button>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={() => (showPreWoPicker ? setShowPreWoPicker(false) : openPreWoLinker(dossierWo))}
+                style={unlinkedExpensesAll.some(e => expenseMatchesWo(e, dossierWo)) ? { borderColor: '#f59e0b', color: '#92400e', fontWeight: 600 } : undefined}
+              >
+                <Wallet size={13} /> Link Pre-WO Expenses
+                {(() => {
+                  const mCnt = unlinkedExpensesAll.filter(e => expenseMatchesWo(e, dossierWo)).length;
+                  return mCnt > 0 ? ` (${mCnt})` : (unlinkedExpensesAll.length > 0 ? ` (${unlinkedExpensesAll.length} open)` : '');
+                })()}
+              </button>
               <button type="button" className="btn btn-sm btn-primary" onClick={() => onConvertToInvoice?.(dossierWo, 'tax-invoice')}>Create Invoice</button>
               <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigateLedgerForWo(dossierWo)}>View ledger</button>
             </div>
+
+            {showPreWoPicker && (() => {
+              const matched = unlinkedExpensesAll.filter(e => expenseMatchesWo(e, dossierWo));
+              const candidates = preWoShowAll ? unlinkedExpensesAll : matched;
+              const selSet = new Set(selectedPreWoIds);
+              const selTotal = candidates.filter(e => selSet.has(e.id)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+              const selCount = candidates.filter(e => selSet.has(e.id)).length;
+              return (
+                <div style={{
+                  marginBottom: 12,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid #fcd34d',
+                  background: 'rgba(245, 158, 11, 0.07)',
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                    <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#92400e' }}>
+                      Link Pre-WO / Unlinked Expenses to {dossierWo.woNumber || dossierWo.id}
+                      <span style={{ fontWeight: 500, marginLeft: 6 }}>
+                        ({matched.length} matched by site/cost centre/client · {unlinkedExpensesAll.length} total unlinked)
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <label style={{ fontSize: '0.73rem', display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={preWoShowAll} onChange={e => setPreWoShowAll(e.target.checked)} />
+                        Show all unlinked
+                      </label>
+                      <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowPreWoPicker(false)}>Close</button>
+                    </div>
+                  </div>
+                  {candidates.length === 0 ? (
+                    <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', padding: '6px 0' }}>
+                      No unlinked expenses match this Work Order&apos;s site or client. Tick &ldquo;Show all unlinked&rdquo; above to pick any unlinked UPI/shop spend.
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid var(--border, #e2e8f0)', borderRadius: 8, background: 'var(--surface, #fff)' }}>
+                        <table className="data-table" style={{ width: '100%', fontSize: '0.76rem', margin: 0 }}>
+                          <thead>
+                            <tr>
+                              <th style={{ width: 32 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={candidates.length > 0 && candidates.every(e => selSet.has(e.id))}
+                                  onChange={ev => setSelectedPreWoIds(ev.target.checked ? candidates.map(e => e.id) : [])}
+                                />
+                              </th>
+                              <th>Date</th>
+                              <th>Shop / Payee / Note</th>
+                              <th>Mode</th>
+                              <th>Site</th>
+                              <th style={{ textAlign: 'right' }}>Amount</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {candidates.map(e => (
+                              <tr key={e.id}>
+                                <td>
+                                  <input
+                                    type="checkbox"
+                                    checked={selSet.has(e.id)}
+                                    onChange={ev => {
+                                      setSelectedPreWoIds(prev => ev.target.checked
+                                        ? [...new Set([...prev, e.id])]
+                                        : prev.filter(id => id !== e.id));
+                                    }}
+                                  />
+                                </td>
+                                <td style={{ whiteSpace: 'nowrap' }}>{e.date || e.expenseDate || '—'}</td>
+                                <td>{[e.vendorName || e.payee, e.description || e.category].filter(Boolean).join(' — ') || 'Expense'}</td>
+                                <td style={{ whiteSpace: 'nowrap' }}>{e.paymentMode || e.mode || '—'}</td>
+                                <td>{typeof e.site === 'object' ? (e.site?.name || '—') : (e.site || 'Untagged')}</td>
+                                <td style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }}>{formatCurrency(e.amount)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, flexWrap: 'wrap', gap: 8 }}>
+                        <span style={{ fontSize: '0.78rem', fontWeight: 600 }}>
+                          Selected: {selCount} expense(s) · {formatCurrency(selTotal)}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={linkingPreWo || selCount === 0}
+                          onClick={handleLinkPreWoExpenses}
+                        >
+                          {linkingPreWo ? 'Linking…' : `Link ${selCount} Selected to ${dossierWo.woNumber || 'WO'}`}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
               {[['invoices', 'Client Invoices', FileText], ['pos', 'Subcontract POs', ShoppingCart], ['purchases', 'Vendor Purchases', Receipt], ['expenses', 'Site Expenses', Wallet]].map(([id, lab, Icon]) => (
