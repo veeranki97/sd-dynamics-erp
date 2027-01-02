@@ -71,7 +71,17 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
     const typ = String(bill.invoiceType || bill.data?.invoiceType || '').toLowerCase();
     const sign = /credit/.test(typ) ? -1 : 1;
     const gross = Math.abs(Number(bill.totalAmount ?? bill.data?.totals?.total ?? bill.data?.totals?.grandTotal) || 0);
-    const taxable = Math.abs(Number(bill.taxableAmount ?? bill.data?.totals?.taxable ?? bill.data?.totals?.subTotal ?? gross) || 0);
+    const explicitTax = Math.abs(Number(
+      bill.totalTaxAmount ?? bill.totalTax ??
+      bill.data?.totals?.totalTaxAmount ?? bill.data?.totals?.totalTax ??
+      ((Number(bill.data?.totals?.cgst) || 0) + (Number(bill.data?.totals?.sgst) || 0) + (Number(bill.data?.totals?.igst) || 0) + (Number(bill.data?.totals?.utgst) || 0) + (Number(bill.data?.totals?.cess) || 0))
+    ) || 0);
+    const explicitTaxable = Number(
+      bill.taxableAmount ?? bill.data?.totals?.taxableAmount ?? bill.data?.totals?.taxable ?? bill.data?.totals?.subTotal
+    );
+    const taxable = (Number.isFinite(explicitTaxable) && explicitTaxable > 0)
+      ? Math.abs(explicitTaxable)
+      : (explicitTax > 0 ? Math.max(0, gross - explicitTax) : gross);
     billedAmount += sign * gross;
     billedTaxable += sign * taxable;
     (bill.data?.items || []).forEach(it => {
@@ -159,15 +169,22 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
   }, 0)).toFixed(2);
 
   // Separate Actual Margin, Committed Cost (remaining open PO), and Forecast Margin clearly
+  // Standard ERP/Tally/Zoho rule: profitability margins are EX-GST (taxable revenue minus ex-GST cost).
   const budgetAmt = Number(wo.approvedBudget) || 0;
   const expectedRevenue = budgetAmt > 0 ? Math.max(budgetAmt, billedAmount) : billedAmount;
+  const gstRatio = (billedAmount > 0 && billedTaxable > 0 && billedTaxable <= billedAmount)
+    ? (billedTaxable / billedAmount)
+    : 1;
+  const expectedRevenueTaxable = +(expectedRevenue * gstRatio).toFixed(2);
   const forecastTotalCost = +(actualCost + openPO).toFixed(2);
+  const forecastTotalCostTaxable = +(actualCostTaxable + openPO).toFixed(2);
   const forecastMargin = +(expectedRevenue - forecastTotalCost).toFixed(2);
+  const forecastMarginTaxable = +(expectedRevenueTaxable - forecastTotalCostTaxable).toFixed(2);
   const projectedProfit = forecastMargin;
   const totalCost = forecastTotalCost;
   const costOverrun = budgetAmt > 0 && forecastTotalCost > budgetAmt;
 
-  // Job margin (gross and taxable basis) — strictly billed minus actual incurred cost
+  // Job margin (gross kept for reference; taxable/ex-GST is the authoritative accounting margin)
   const margin = +(billedAmount - actualCost).toFixed(2);
   const marginTaxable = +(billedTaxable - actualCostTaxable).toFixed(2);
   const actualMargin = margin;
@@ -175,6 +192,7 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
   const marginPct = billedAmount > 0 ? +((margin / billedAmount) * 100).toFixed(1) : null;
   const marginTaxablePct = billedTaxable > 0 ? +((marginTaxable / billedTaxable) * 100).toFixed(1) : null;
   const forecastMarginPct = expectedRevenue > 0 ? +((forecastMargin / expectedRevenue) * 100).toFixed(1) : null;
+  const forecastMarginTaxablePct = expectedRevenueTaxable > 0 ? +((forecastMarginTaxable / expectedRevenueTaxable) * 100).toFixed(1) : null;
 
   const remaining = Math.max(0, +(budgetAmt - billedAmount).toFixed(2));
   return {
@@ -197,9 +215,13 @@ export function calcWOUsage(wo, allBills, purchaseOrders = [], purchases = [], e
     actualCost,
     actualCostTaxable,
     expectedRevenue,
+    expectedRevenueTaxable,
     forecastTotalCost,
+    forecastTotalCostTaxable,
     forecastMargin,
+    forecastMarginTaxable,
     forecastMarginPct,
+    forecastMarginTaxablePct,
     projectedProfit,
     margin,
     actualMargin,

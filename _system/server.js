@@ -1544,6 +1544,10 @@ app.post('/api/bills', (req, res) => {
       console.log('[gl] tax_invoice posted', bill.invoiceNumber || bill.id);
       bill.glStatus = 'posted';
       bill.glError = null;
+    } else if (glRes && glRes.skipped && glRes.reason === 'unchanged' && glRes.journal) {
+      bill.glStatus = 'posted';
+      bill.glError = null;
+      bill.glSkipReason = null;
     } else if (glRes && glRes.skipped) {
       console.log('[gl] tax_invoice skip', glRes.reason, bill.invoiceNumber || bill.id);
       bill.glStatus = 'skipped';
@@ -6637,6 +6641,36 @@ app.post('/api/hrm/payroll/lock', (req, res) => {
   res.json(data);
 });
 
+app.post('/api/hrm/payroll/unlock', (req, res) => {
+  const month = Number(req.body.month);
+  const year = Number(req.body.year);
+  if (!month || !year) return res.status(400).json({ error: 'month and year required' });
+  const periodDate = `${year}-${String(month).padStart(2, '0')}-01`;
+  if (!assertPeriodNotLocked(periodDate, res)) return;
+  const key = hrmPeriodKey(year, month, req);
+  const file = path.join(HRM_DIR, 'payroll', safeFileName(key) + '.json');
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'No payroll for this month' });
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const prevJnlId = data.glJournalId || ('jnl_payroll_' + safeFileName(key));
+  data.locked = false;
+  data.unlockedAt = new Date().toISOString();
+  delete data.glJournalId;
+  delete data.glPostedAt;
+  try {
+    const jPath = path.join(DATA_DIR, 'journals', safeFileName(prevJnlId) + '.json');
+    if (fs.existsSync(jPath) || (isSqliteReady() && sqliteGet('journals', safeFileName(prevJnlId)))) {
+      deleteFile(jPath);
+      invalidateCache('journals');
+    }
+  } catch (ge) {
+    console.warn('[hrm payroll unlock GL]', ge.message);
+  }
+  stampActiveCompany(data, req);
+  writeJSON(file, data);
+  hrmInvalidate('payroll');
+  res.json(data);
+});
+
 app.get('/api/hrm/dashboard', (req, res) => {
   const month = Number(req.query.month) || (new Date().getMonth() + 1);
   const year = Number(req.query.year) || new Date().getFullYear();
@@ -6750,20 +6784,90 @@ app.get('/api/hrm/reports/ecr', (req, res) => {
   const year = Number(req.query.year);
   const data = hrmReadPeriodDoc('payroll', year, month, req);
   if (!data) return res.status(404).send('No payroll');
+  const daysInMonth = (month && year) ? new Date(year, month, 0).getDate() : 30;
+  const attDoc = hrmReadPeriodDoc('attendance', year, month, req);
+  const attMap = {};
+  (attDoc?.rows || []).forEach(a => { attMap[a.empId] = a; });
   const emps = {};
   hrmReadAll('employees').forEach(e => { emps[e.id] = e; });
   const lines = [];
   (data.rows || []).forEach(r => {
     if (!(Number(r.pfEE) > 0)) return;
     const e = emps[r.empId] || {};
+    const payDays = Number(r.payableDays ?? attMap[r.empId]?.payableDays ?? daysInMonth);
+    const ncp = Math.max(0, Math.round(daysInMonth - (Number.isFinite(payDays) ? payDays : daysInMonth)));
     lines.push([
       e.uan || '', e.name || r.name || '', Math.round(r.grossEarnings || 0),
       Math.round(r.pfWages || 0), Math.round(r.pfWages || 0), Math.round(r.pfWages || 0),
-      Math.round(r.pfEE || 0), Math.round(r.eps || 0), Math.round(r.pfER || 0), 0, 0,
+      Math.round(r.pfEE || 0), Math.round(r.eps || 0), Math.round(r.pfER || 0), ncp, 0,
     ].join('#~#'));
   });
   res.setHeader('Content-Type', 'text/plain');
   res.setHeader('Content-Disposition', `attachment; filename="ECR_${month}_${year}.txt"`);
+  res.send(lines.join('\r\n'));
+});
+
+app.get('/api/hrm/reports/epfo-bulk-members', (req, res) => {
+  const siteId = String(req.query.siteId || '').trim();
+  const cfg = hrmGetConfig(req);
+  const selSite = siteId ? (cfg.sites || []).find(s => s.id === siteId) : null;
+  const fmtDate = (iso) => {
+    const s = String(iso || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+  };
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const emps = filterByActiveCompany(hrmReadAll('employees'), req)
+    .filter(e => !e.deleted && e.isActive !== false && (!selSite || e.siteId === selSite.id || e.site === selSite.name));
+  const hdr = [
+    'MEMBER_NAME', 'GENDER (M/F/T)', 'DATE_OF_BIRTH (DD/MM/YYYY)', 'FATHER_OR_HUSBAND_NAME',
+    'RELATIONSHIP (F/H)', 'MARITAL_STATUS (M/U/W/D)', 'MOBILE', 'EMAIL',
+    'QUALIFICATION', 'NATIONALITY', 'INTERNATIONAL_WORKER (N/Y)', 'DOJ_EPF (DD/MM/YYYY)',
+    'WAGES_AT_JOINING', 'AADHAAR', 'PAN', 'BANK_ACCOUNT', 'IFSC', 'EXISTING_UAN', 'SITE',
+  ];
+  const lines = [hdr.map(esc).join(',')];
+  emps.forEach(e => {
+    const gRaw = String(e.gender || '').trim().toUpperCase();
+    const gender = gRaw.startsWith('F') ? 'F' : (gRaw.startsWith('T') || gRaw.startsWith('O') ? 'T' : 'M');
+    const rel = String(e.relationship || 'F').trim().toUpperCase().startsWith('H') ? 'H' : 'F';
+    const monthlyWage = Number(e.basic || 0) + Number(e.da || 0) || Math.round((Number(e.dailyRate || 0)) * 26);
+    lines.push([
+      e.name || '', gender, fmtDate(e.dob), e.fatherName || '',
+      rel, e.maritalStatus || 'M', e.mobile || '', e.email || '',
+      e.qualification || '', e.nationality || 'INDIAN', e.internationalWorker ? 'Y' : 'N', fmtDate(e.doj),
+      monthlyWage || '', (e.aadhaar || e.aadhar) ? `'${e.aadhaar || e.aadhar}` : '', (e.pan || '').toUpperCase(),
+      e.accountNumber ? `'${e.accountNumber}` : '', (e.ifsc || '').toUpperCase(),
+      e.uan ? `'${e.uan}` : '', e.site || '',
+    ].map(esc).join(','));
+  });
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="EPFO_Bulk_Members${selSite ? '_' + safeFileName(selSite.name) : ''}.csv"`);
+  res.send(lines.join('\r\n'));
+});
+
+app.get('/api/hrm/reports/epfo-exits', (req, res) => {
+  const siteId = String(req.query.siteId || '').trim();
+  const cfg = hrmGetConfig(req);
+  const selSite = siteId ? (cfg.sites || []).find(s => s.id === siteId) : null;
+  const fmtDate = (iso) => {
+    const s = String(iso || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+  };
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const emps = filterByActiveCompany(hrmReadAll('employees'), req)
+    .filter(e => !e.deleted && (!selSite || e.siteId === selSite.id || e.site === selSite.name) && (e.dateOfExit || e.dol || e.isActive === false));
+  const hdr = ['UAN', 'MEMBER_NAME', 'EMPLOYEE_CODE', 'DATE_OF_EXIT (DD/MM/YYYY)', 'REASON_CODE (C/S/R/D/P)', 'REASON_REMARKS', 'SITE'];
+  const lines = [hdr.map(esc).join(',')];
+  emps.forEach(e => {
+    lines.push([
+      e.uan ? `'${e.uan}` : '', e.name || '', e.employeeCode || '',
+      fmtDate(e.dateOfExit || e.dol || ''), e.exitReasonCode || 'C',
+      e.exitReason || 'Cessation (Short Service)', e.site || '',
+    ].map(esc).join(','));
+  });
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="EPFO_Member_Exits${selSite ? '_' + safeFileName(selSite.name) : ''}.csv"`);
   res.send(lines.join('\r\n'));
 });
 
@@ -6871,9 +6975,13 @@ app.get('/api/hrm/reports/form-t', (req, res) => {
       [],
     ];
     const head = [{ v: 'Sl. No.', head: true }, { v: 'Name of the Employee', head: true }, { v: 'M / F', head: true }];
-    for (let d = 1; d <= days; d++) head.push({ v: String(d), head: true });
+    for (let d = 1; d <= 31; d++) head.push({ v: String(d), head: true });
     head.push({ v: 'No. of payable Days', head: true }, { v: 'Total OT Hrs', head: true });
     rows.push(head);
+    const numRow = [{ v: '1', bold: true }, { v: '2', bold: true }, { v: '3', bold: true }];
+    for (let d = 1; d <= 31; d++) numRow.push({ v: d === 1 ? '4' : '', bold: true });
+    numRow.push({ v: '5', bold: true }, { v: '6', bold: true });
+    rows.push(numRow);
     let i = 0;
     let list = att.rows || [];
     if (site) {
@@ -6887,7 +6995,7 @@ app.get('/api/hrm/reports/form-t', (req, res) => {
       const e = emps[r.empId] || {};
       const g = String(e.gender || 'M').charAt(0).toUpperCase();
       const line = [{ v: i, num: true }, e.name || r.empName || '', g];
-      for (let d = 1; d <= days; d++) line.push(String((r.days && r.days['D' + d]) || ''));
+      for (let d = 1; d <= 31; d++) line.push(d <= days ? String((r.days && r.days['D' + d]) || '') : '');
       line.push({ v: r.payableDays != null ? r.payableDays : '', num: true });
       line.push({ v: r.otHours != null ? r.otHours : '', num: true });
       rows.push(line);
@@ -6923,11 +7031,12 @@ app.get('/api/hrm/reports/form-xvii', (req, res) => {
       [{ v: 'Wage Period: ' + hrmMonthLabel(month, year) + (hdr.siteName ? ' | Site: ' + hdr.siteName : '') }],
       [],
       [
-        { v: 'Sl. No.', head: true }, { v: 'Name of Workman', head: true }, { v: 'UAN', head: true }, { v: 'ESI', head: true },
-        { v: 'Designation', head: true }, { v: 'No.of working days', head: true }, { v: 'Daily Rate', head: true },
+        { v: 'Sl. No.', head: true }, { v: 'Name of Workman', head: true }, { v: 'S.No in Register of Workman', head: true },
+        { v: 'UAN', head: true }, { v: 'ESI', head: true }, { v: 'Designation/Nature of work done', head: true },
+        { v: 'No.of working days', head: true }, { v: 'Unit of Work Done', head: true }, { v: 'Daily Rate of Wages /Piece Rate', head: true },
         { v: 'Basic Wages', head: true }, { v: 'Dearness Allowance', head: true }, { v: 'Over Time', head: true },
         { v: 'Others', head: true }, { v: 'Total', head: true }, { v: 'ESI 0.75%', head: true }, { v: 'PF 12%', head: true },
-        { v: 'Total Deductions', head: true }, { v: 'Net Amount Paid', head: true },
+        { v: 'Total Deductions', head: true }, { v: 'Net Amount Paid', head: true }, { v: 'Employee Signature / Thumb Impression', head: true },
       ],
     ];
     let i = 0;
@@ -6935,7 +7044,7 @@ app.get('/api/hrm/reports/form-xvii', (req, res) => {
     if (site) {
       payRows = payRows.filter(r => hrmFilterEmpBySite([emps[r.empId] || {}], site).length > 0);
     }
-    let tBasic = 0, tDa = 0, tOt = 0, tGross = 0, tEsi = 0, tPf = 0, tNet = 0;
+    let tBasic = 0, tDa = 0, tOt = 0, tOth = 0, tGross = 0, tEsi = 0, tPf = 0, tNet = 0;
     payRows.forEach(r => {
       i += 1;
       const e = emps[r.empId] || {};
@@ -6949,21 +7058,21 @@ app.get('/api/hrm/reports/form-xvii', (req, res) => {
       const net = Number(r.netSalary || 0);
       const days = Number(r.payableDays || 0);
       const daily = days > 0 ? Math.round((Number(e.basic || 0) / 26) * 100) / 100 : 0;
-      tBasic += basic; tDa += da; tOt += ot; tGross += gross; tEsi += esi; tPf += pf; tNet += net;
+      tBasic += basic; tDa += da; tOt += ot; tOth += oth; tGross += gross; tEsi += esi; tPf += pf; tNet += net;
       rows.push([
-        { v: i, num: true }, e.name || r.name || '', e.uan || '', e.esicNumber || '',
-        e.designation || '', { v: days, num: true }, { v: daily, num: true },
+        { v: i, num: true }, e.name || r.name || '', '', e.uan || '', e.esicNumber || '',
+        e.designation || '', { v: days, num: true }, '', { v: daily, num: true },
         { v: basic, num: true }, { v: da, num: true }, { v: ot, num: true }, { v: oth, num: true },
         { v: gross, num: true }, { v: esi, num: true }, { v: pf, num: true },
-        { v: esi + pf, num: true }, { v: net, num: true },
+        { v: esi + pf, num: true }, { v: net, num: true }, '',
       ]);
     });
     if (!payRows.length) rows.push(['', 'No payroll rows — process payroll for this period/site']);
     rows.push([
-      { v: 'Total', bold: true }, '', '', '', '', '', '',
-      { v: tBasic, num: true }, { v: tDa, num: true }, { v: tOt, num: true }, '',
+      { v: 'Total', bold: true }, '', '', '', '', '', '', '', '',
+      { v: tBasic, num: true }, { v: tDa, num: true }, { v: tOt, num: true }, { v: tOth, num: true },
       { v: tGross, num: true }, { v: tEsi, num: true }, { v: tPf, num: true },
-      { v: tEsi + tPf, num: true }, { v: tNet, num: true },
+      { v: tEsi + tPf, num: true }, { v: tNet, num: true }, '',
     ]);
     rows.push([]);
     rows.push(['', '', '', 'For ' + (cfg.employerName || 'Contractor')]);
@@ -6973,7 +7082,7 @@ app.get('/api/hrm/reports/form-xvii', (req, res) => {
   }
 });
 
-function hrmNilRegister(req, res, formTitle, formRule, filenamePrefix, nilMessage) {
+function hrmNilRegister(req, res, formTitle, formRule, filenamePrefix, nilMessage, columns) {
   try {
     const month = Number(req.query.month);
     const year = Number(req.query.year);
@@ -6983,6 +7092,8 @@ function hrmNilRegister(req, res, formTitle, formRule, filenamePrefix, nilMessag
     const hdr = hrmSiteHeader(cfg, site);
     let emps = hrmReadAll('employees').filter(e => !e.deleted && e.isActive !== false);
     if (site) emps = hrmFilterEmpBySite(emps, site);
+    const cols = Array.isArray(columns) && columns.length ? columns : ['Sl. No.', 'Name of workman', "Father's/ Husband's name", 'Remarks'];
+    const monTag = hrmMonthLabel(month, year).slice(0, 3) + '-' + String(year).slice(-2);
     const rows = [
       [{ v: formTitle, title: true }],
       [{ v: formRule, bold: true }],
@@ -6992,14 +7103,26 @@ function hrmNilRegister(req, res, formTitle, formRule, filenamePrefix, nilMessag
       [{ v: 'Name and address of principal employer: ' + hdr.principal }],
       [{ v: 'Period: ' + hrmMonthLabel(month, year) + (hdr.siteName ? ' | Site: ' + hdr.siteName : '') }],
       [],
-      [{ v: 'Sl. No.', head: true }, { v: 'Name of workman', head: true }, { v: "Father's/ Husband's name", head: true }, { v: 'Remarks', head: true }],
+      cols.map(h => ({ v: h, head: true })),
+      cols.map((_, idx) => ({ v: String(idx + 1), bold: true })),
     ];
     let i = 0;
+    const msg = `${nilMessage} ${monTag}`;
+    const midRow = Math.min(Math.max(1, Math.ceil(emps.length / 2)), Math.max(1, emps.length));
     emps.forEach(e => {
       i += 1;
-      rows.push([{ v: i, num: true }, e.name || '', e.fatherName || '', i === 1 ? nilMessage : '']);
+      const line = cols.map((_, idx) => {
+        if (idx === 0) return { v: i, num: true };
+        if (idx === 1) return e.name || '';
+        if (idx === 2) return i === midRow ? msg : (e.fatherName || '');
+        return '';
+      });
+      rows.push(line);
     });
-    if (!emps.length) rows.push(['', 'No active employees for this site/period']);
+    if (!emps.length) {
+      const line = cols.map((_, idx) => (idx === 0 ? '' : (idx === 1 ? msg : '')));
+      rows.push(line);
+    }
     rows.push([]);
     rows.push(['', '', '', 'For ' + (cfg.employerName || 'Contractor')]);
     sendExcelXml(res, filenamePrefix + '_' + month + '_' + year + '.xls', [{ name: formTitle.slice(0, 28), rows }]);
@@ -7010,17 +7133,32 @@ function hrmNilRegister(req, res, formTitle, formRule, filenamePrefix, nilMessag
 
 app.get('/api/hrm/reports/form-xxii', (req, res) => {
   hrmNilRegister(req, res, 'FORM XXII — REGISTER OF ADVANCES', '[See Rule 78 (2) (d)]',
-    'FormXXII_Advances', 'No Advance for the Month (no advance records stored — extend module to capture advances)');
+    'FormXXII_Advances', 'No Advance for the Month of', [
+      'Sl. No', 'Name of workman', "Father's/ Husband's name", 'Nature of employment/ Designation',
+      'Wage period and wages payable', 'Date and amount of advance given', 'Purpose (s) for which advance made',
+      'No. of instalments by which advance to be repaid', 'Date and amount of each instalment repaid',
+      'Date on which last instalment was repaid', 'Signature or thumb Impression of workman',
+    ]);
 });
 
 app.get('/api/hrm/reports/form-xx', (req, res) => {
   hrmNilRegister(req, res, 'FORM - XX — Register of Deductions for Damage or Loss', '[See Rule 78 (2) (d)]',
-    'FormXX_DamageLoss', 'Nil Deduction for Damages & loss for the Month');
+    'FormXX_DamageLoss', 'Nil Deduction for Damages & loss for the Month of', [
+      'Sl. No.', 'Name of workman', "Father's/ husband's name", 'Designation/ Nature of employment',
+      'Particulars of damage or loss', 'Date of damage or loss', 'Whether workman showed cause against deduction',
+      "Name of person in whose presence employee's explanation was heard", 'Amount of deduction imposed',
+      'No. of instalments', 'First instalment date', 'Last instalment date', 'Remarks',
+    ]);
 });
 
 app.get('/api/hrm/reports/form-xxi', (req, res) => {
   hrmNilRegister(req, res, 'FORM - XXI — REGISTER OF FINES', '[See Rule 78 (2) (d)]',
-    'FormXXI_Fines', 'No Fines For the Month');
+    'FormXXI_Fines', 'No Fines For the Month of', [
+      'Sl. No.', 'Name of workman', "Father's/ Husband's name", 'Designation/ Nature of employment',
+      'Act/Omission for which fine imposed', 'Date of offence', 'Whether workman showed cause against fine',
+      "Name of person in whose presence employee's explanation was heard", 'Wage periods and wages payable',
+      'Amount of fine imposed', 'Date on which fine realised', 'Remarks',
+    ]);
 });
 
 app.get('/api/hrm/reports/form-xxiii', (req, res) => {
@@ -7045,9 +7183,12 @@ app.get('/api/hrm/reports/form-xxiii', (req, res) => {
       [],
       [
         { v: 'Sl. No.', head: true }, { v: 'Name of workman', head: true }, { v: "Father's/ Husband's name", head: true },
-        { v: 'Sex', head: true }, { v: 'Designation', head: true }, { v: 'Total OT hours', head: true },
-        { v: 'Normal rate', head: true }, { v: 'OT rate (1.5x)', head: true }, { v: 'OT earnings', head: true },
+        { v: 'Sex', head: true }, { v: 'Designation/ Nature of employment', head: true }, { v: 'Date on which overtime worked', head: true },
+        { v: 'Total overtime worked or production in case of piece rated', head: true }, { v: 'Normal rates of wages', head: true },
+        { v: 'Overtime rate of wages', head: true }, { v: 'Overtime earnings', head: true },
+        { v: 'Date on which overtime wages paid', head: true }, { v: 'Remarks', head: true },
       ],
+      ['1','2','3','4','5','6','7','8','9','10','11','12'].map(v => ({ v, bold: true })),
     ];
     let i = 0;
     let anyOt = false;
@@ -7062,9 +7203,9 @@ app.get('/api/hrm/reports/form-xxiii', (req, res) => {
       const earn = Math.round(ot * otRate * 100) / 100;
       rows.push([
         { v: i, num: true }, e.name || r.empName || '', e.fatherName || '',
-        String(e.gender || '').charAt(0) || 'M', e.designation || '',
+        String(e.gender || '').charAt(0) || 'M', e.designation || '', '',
         { v: ot, num: true }, { v: Math.round(daily / 8 * 100) / 100, num: true },
-        { v: Math.round(otRate * 100) / 100, num: true }, { v: earn, num: true },
+        { v: Math.round(otRate * 100) / 100, num: true }, { v: earn, num: true }, '', '',
       ]);
     });
     if (!i) rows.push(['', 'No attendance — save attendance first']);
@@ -7095,9 +7236,9 @@ app.get('/api/hrm/reports/form-xiii', (req, res) => {
       [
         { v: 'Sl No.', head: true }, { v: 'Name and Surname of workmen', head: true }, { v: 'Age & Sex', head: true },
         { v: "Father's / Husband's Name", head: true }, { v: 'Nature of Employment/ Designation', head: true },
-        { v: 'Permanent house address', head: true }, { v: 'Local Address', head: true },
-        { v: 'Date of commencement of employment', head: true }, { v: 'Date of termination', head: true },
-        { v: 'Reason for termination', head: true }, { v: 'Remarks', head: true },
+        { v: 'Permanent house address of workman (Village and tehsil/taluk and dist)', head: true }, { v: 'Local Address', head: true },
+        { v: 'Date of commencement of employment', head: true }, { v: 'Signature or thumb Impression of workman', head: true },
+        { v: 'Date of termination of employment', head: true }, { v: 'Reason for termination', head: true }, { v: 'Remarks', head: true },
       ],
     ];
     let i = 0;
@@ -7107,7 +7248,7 @@ app.get('/api/hrm/reports/form-xiii', (req, res) => {
       rows.push([
         { v: i, num: true }, e.name || '', sex, e.fatherName || '', e.designation || e.skillCategory || '',
         e.permanentAddress || e.address || e.site || '', e.localAddress || '',
-        e.doj || '', e.dol || '', e.terminationReason || '', '',
+        e.doj || '', '', e.dol || '', e.terminationReason || '', '',
       ]);
     });
     if (!emps.length) rows.push(['', 'No active employees']);

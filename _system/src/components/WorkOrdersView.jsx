@@ -559,7 +559,7 @@ const updateItem = (idx, field, value) => {
       budget += Number(wo.approvedBudget) || 0;
       billed += Number(u.billedAmount) || 0;
       remaining += Number(u.remaining) || 0;
-      margin += Number(u.margin ?? u.projectedProfit) || 0;
+      margin += Number(u.marginTaxable ?? u.actualMarginTaxable ?? u.projectedProfit) || 0;
       const st = budget > 0 && u.remaining <= 0.01 && Number(wo.approvedBudget) > 0
         ? 'completed'
         : (u.billedAmount > 0.01 ? 'active' : String(wo.status || 'draft').toLowerCase());
@@ -608,22 +608,59 @@ const updateItem = (idx, field, value) => {
               onChange={e => {
                 const name = e.target.value;
                 const c = clients.find(x => x.name === name);
+                const toSiteName = (s) => (s && typeof s === 'object' ? String(s.name || s.site || s.label || '').trim() : String(s || '').trim());
+                const firstSite = toSiteName(c?.site) || toSiteName(Array.isArray(c?.sites) && c.sites[0]) || form.site || '';
                 setForm({
                   ...form,
                   clientName: name,
                   clientState: c?.state || form.clientState || '',
-                  site: c?.site || (Array.isArray(c?.sites) && c.sites[0]) || form.site || '',
+                  site: firstSite,
                 });
               }} />
             <datalist id="wo-clients">
               {clients.map(c => <option key={c.id || c.name} value={c.name} />)}
             </datalist>
           </div>
-          <div className="form-group">
-            <label className="form-label">SITE</label>
-            <input className="form-input" value={form.site || ''}
-              onChange={e => setForm({ ...form, site: e.target.value })} />
-          </div>
+          {(() => {
+            const toSiteName = (s) => (s && typeof s === 'object' ? String(s.name || s.site || s.label || '').trim() : String(s || '').trim());
+            const matchedClient = clients.find(x => x.name && String(x.name).trim().toLowerCase() === String(form.clientName || '').trim().toLowerCase());
+            const siteOpts = [];
+            const seen = new Set();
+            const pushSite = (s) => {
+              const lab = toSiteName(s);
+              if (!lab) return;
+              const k = lab.toLowerCase();
+              if (seen.has(k)) return;
+              seen.add(k);
+              siteOpts.push(lab);
+            };
+            if (matchedClient) {
+              pushSite(matchedClient.site);
+              (Array.isArray(matchedClient.sites) ? matchedClient.sites : []).forEach(pushSite);
+            } else {
+              clients.forEach(c => {
+                pushSite(c?.site);
+                (Array.isArray(c?.sites) ? c.sites : []).forEach(pushSite);
+              });
+            }
+            return (
+              <div className="form-group">
+                <label className="form-label">
+                  SITE{matchedClient && siteOpts.length > 1 ? ` (${siteOpts.length} sites)` : ''}
+                </label>
+                <input
+                  className="form-input"
+                  list="wo-client-sites"
+                  value={toSiteName(form.site)}
+                  placeholder={siteOpts.length ? 'Select or type site…' : 'Site / plant name'}
+                  onChange={e => setForm({ ...form, site: e.target.value })}
+                />
+                <datalist id="wo-client-sites">
+                  {siteOpts.map(s => <option key={s} value={s} />)}
+                </datalist>
+              </div>
+            );
+          })()}
           <div className="form-group">
             <label className="form-label">CLIENT STATE</label>
             <select
@@ -979,9 +1016,9 @@ const updateItem = (idx, field, value) => {
                   <td className="text-end" style={{ fontSize: '0.78rem' }}>{formatCurrency(usage.openPO || 0)}</td>
                   <td className="text-end" style={{ fontSize: '0.78rem' }}>{formatCurrency(usage.purchases || usage.purchaseCost || 0)}</td>
                   <td className="text-end" style={{ fontSize: '0.78rem' }}>{formatCurrency(usage.expenses || usage.expenseCost || 0)}</td>
-                  <td className="text-end" title={usage.marginPct != null ? `${usage.marginPct}%` : ''} style={{ maxWidth: 100, width: 100, fontSize: '0.78rem', fontWeight: 600, color: (usage.margin ?? projectedProfit) < 0 ? '#dc2626' : '#059669', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {formatCurrency(usage.margin ?? projectedProfit)}
-                    {usage.marginPct != null ? <span style={{ color: 'var(--text-muted)', fontWeight: 500, fontSize: '0.7rem' }}> ({Number(usage.marginPct).toFixed(0)}%)</span> : null}
+                  <td className="text-end" title={`Ex-GST Margin = Billed Taxable (${formatCurrency(usage.billedTaxable ?? 0)}) - Ex-GST Cost (${formatCurrency(usage.actualCostTaxable ?? 0)})${usage.marginTaxablePct != null ? ` (${usage.marginTaxablePct}%)` : ''}`} style={{ maxWidth: 108, width: 108, fontSize: '0.78rem', fontWeight: 600, color: (usage.marginTaxable ?? usage.margin ?? projectedProfit) < 0 ? '#dc2626' : '#059669', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {formatCurrency(usage.marginTaxable ?? usage.margin ?? projectedProfit)}
+                    {usage.marginTaxablePct != null ? <span style={{ color: 'var(--text-muted)', fontWeight: 500, fontSize: '0.7rem' }}> ({Number(usage.marginTaxablePct).toFixed(0)}%)</span> : null}
                   </td>
                   <td style={{ color: remaining < 1 ? '#dc2626' : remaining < 5000 ? '#d97706' : undefined }}>
                     {formatCurrency(remaining)}
@@ -1205,22 +1242,22 @@ ${vars.companyName}`,
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(132px,1fr))', gap: 10, margin: '0 0 16px' }}>
                   {[
                     ['Budget', budgetVal],
-                    ['Billed', u.billedAmount],
+                    ['Billed (Ex-GST)', u.billedTaxable ?? u.billedAmount],
                     ['Remaining', Math.max(0, budgetVal - u.billedAmount)],
                     ['Collected', collectedAmt],
                     ['Open PO (Committed)', u.openPO || 0],
                     ['Purchases', u.purchaseCost || u.purchases || 0],
                     ['Expenses', u.expenseCost || u.expenses || 0],
                     ['Paid Out', totalPaidOut],
-                    ['Actual Margin', u.margin ?? 0],
-                    ['Forecast Margin', u.forecastMargin ?? u.projectedProfit ?? 0],
+                    ['Actual Margin (ex-GST)', u.marginTaxable ?? u.margin ?? 0],
+                    ['Forecast Margin (ex-GST)', u.forecastMarginTaxable ?? u.forecastMargin ?? u.projectedProfit ?? 0],
                   ].map(([lab, val]) => (
                     <div key={lab} className="wo-dossier-kpi">
                       <div className="wo-dossier-kpi-label">{lab}</div>
-                      <div className="wo-dossier-kpi-value" style={{ color: (lab === 'Actual Margin' || lab === 'Forecast Margin') && val < 0 ? '#dc2626' : undefined }}>
+                      <div className="wo-dossier-kpi-value" style={{ color: (lab === 'Actual Margin (ex-GST)' || lab === 'Forecast Margin (ex-GST)') && val < 0 ? '#dc2626' : ((lab === 'Actual Margin (ex-GST)' || lab === 'Forecast Margin (ex-GST)') && val > 0 ? '#059669' : undefined) }}>
                         {formatCurrency(val)}
-                        {lab === 'Actual Margin' && u.marginPct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.marginPct}%</span> : null}
-                        {lab === 'Forecast Margin' && u.forecastMarginPct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.forecastMarginPct}%</span> : null}
+                        {lab === 'Actual Margin (ex-GST)' && u.marginTaxablePct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.marginTaxablePct}%</span> : null}
+                        {lab === 'Forecast Margin (ex-GST)' && u.forecastMarginTaxablePct != null ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {u.forecastMarginTaxablePct}%</span> : null}
                         {lab === 'Collected' && u.billedAmount > 0 ? <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}> {collectionPct}%</span> : null}
                       </div>
                     </div>

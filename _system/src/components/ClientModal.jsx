@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, Plus, Trash2, ClipboardPaste } from 'lucide-react';
 import { getCountryConfig, isValidIndianGSTIN, getStateCode, getStatesForCountry, validateTaxId, detectCountryFromBrowser, getCountriesForRegion, PAPER_SIZES } from '../utils';
 import { decodeIndianGSTIN, normalizeGstinInput } from '../utils/gstinDecode';
 import { getRegionMode } from '../store';
@@ -10,11 +10,13 @@ function parseSiteLine(line) {
   const raw = String(line || '').trim();
   if (!raw) return null;
   if (raw.includes('|')) {
-    const parts = raw.split('|').map(p => p.trim()).filter(Boolean);
+    const parts = raw.split('|').map(p => p.trim());
+    const name = parts[0] || '';
+    if (!name) return null;
     return {
-      name: parts[0] || '',
+      name,
       gstin: (parts[1] || '').toUpperCase(),
-      address: parts[2] || '',
+      address: parts.slice(2).join(' | ').trim(),
     };
   }
   return { name: raw, gstin: '', address: '' };
@@ -22,10 +24,12 @@ function parseSiteLine(line) {
 function formatSiteLine(s) {
   if (s == null || s === '') return '';
   if (typeof s === 'string') return s;
-  const bits = [s.name || s.site || ''];
-  if (s.gstin) bits.push(String(s.gstin).toUpperCase());
-  if (s.address) bits.push(s.address);
-  return bits.join(' | ');
+  const name = s.name || s.site || '';
+  const gstin = s.gstin ? String(s.gstin).toUpperCase() : '';
+  const address = s.address || '';
+  if (address) return `${name} | ${gstin} | ${address}`;
+  if (gstin) return `${name} | ${gstin}`;
+  return name;
 }
 function normalizeSites(arr) {
   if (!Array.isArray(arr)) return [{ name: 'Main Site', gstin: '', address: '' }];
@@ -48,6 +52,9 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
   };
   const [form, setForm] = useState({ ...emptyForm });
   const [taxIdWarning, setTaxIdWarning] = useState('');
+  const [siteSearch, setSiteSearch] = useState('');
+  const [showBulkSites, setShowBulkSites] = useState(false);
+  const [bulkSitesText, setBulkSitesText] = useState('');
 
   useEffect(() => {
     if (show && client) {
@@ -61,9 +68,15 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
         autoPrint: !!client.autoPrint,
       });
       setTaxIdWarning('');
+      setSiteSearch('');
+      setShowBulkSites(false);
+      setBulkSitesText('');
     } else if (show) {
       setForm({ ...emptyForm, country: fallbackCountry });
       setTaxIdWarning('');
+      setSiteSearch('');
+      setShowBulkSites(false);
+      setBulkSitesText('');
     }
   }, [show, client]);
 
@@ -196,32 +209,195 @@ export default function ClientModal({ lockedFields = false, show, onClose, onSav
           </p>
         )}
 
-        {/* Row 1: Name + Sites (one per line; optional GSTIN after | ) side-by-side */}
+        {/* Row 1: Name + Parent Group */}
         <div style={grid2}>
           <div className="form-group" style={cell}>
             <label className="form-label">Client / Business Name *</label>
             <input type="text" className="form-input" value={form.name} readOnly={!!lockedFields} disabled={!!lockedFields}
               onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. Adani Power Ltd — AP" />
-            <div style={{ marginTop: '0.5rem' }}>
-              <label className="form-label" style={{ fontSize: '0.75rem' }}>Parent Group (optional — roll up multiple state GSTINs)</label>
-              <input type="text" className="form-input" value={form.parentGroup || ''}
-                onChange={e => setForm(prev => ({ ...prev, parentGroup: e.target.value }))} placeholder="e.g. Adani Group" />
-            </div>
           </div>
           <div className="form-group" style={cell}>
-            <label className="form-label">Sites (one per line; optional GSTIN after | )</label>
-            <textarea className="form-input" rows={3}
-              value={(form.sites || []).map(formatSiteLine).join('\n')}
-              onChange={e => {
-                const sites = e.target.value.split('\n').map(parseSiteLine).filter(Boolean);
-                setForm(prev => ({
-                  ...prev,
-                  sites,
-                  site: (sites[0] && sites[0].name) || prev.site,
-                }));
-              }}
-              placeholder={"Main Site\nChirala Yard | 36XXXXX...GSTIN\nSite B | 37XXXX | Site address"} />
+            <label className="form-label">Parent Group (optional — roll up multiple state GSTINs)</label>
+            <input type="text" className="form-input" value={form.parentGroup || ''}
+              onChange={e => setForm(prev => ({ ...prev, parentGroup: e.target.value }))} placeholder="e.g. Adani Group" />
           </div>
+        </div>
+
+        {/* Sites Manager (supports 1 to 50+ plant sites under the same GSTIN) */}
+        <div className="form-group" style={{ ...full, padding: '0.6rem 0.7rem', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--bg-secondary, rgba(148,163,184,0.06))' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+            <label className="form-label" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              Sites / Branches
+              <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 999, background: 'var(--primary, #2563eb)', color: '#fff' }}>
+                {(form.sites || []).length}
+              </span>
+            </label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              {(form.sites || []).length >= 6 && (
+                <input
+                  type="text"
+                  className="form-input"
+                  style={{ height: 28, width: 150, fontSize: 12, padding: '2px 8px' }}
+                  placeholder="Filter sites…"
+                  value={siteSearch}
+                  onChange={e => setSiteSearch(e.target.value)}
+                />
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ height: 28, padding: '0 8px', fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={() => {
+                  if (!showBulkSites) {
+                    setBulkSitesText((form.sites || []).map(formatSiteLine).join('\n'));
+                  }
+                  setShowBulkSites(v => !v);
+                }}
+              >
+                <ClipboardPaste size={12} /> {showBulkSites ? 'Row view' : 'Bulk paste'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ height: 28, padding: '0 9px', fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={() => {
+                  setShowBulkSites(false);
+                  setSiteSearch('');
+                  setForm(prev => ({
+                    ...prev,
+                    sites: [...(prev.sites || []), { name: '', gstin: '', address: '' }],
+                  }));
+                }}
+              >
+                <Plus size={12} /> Add site
+              </button>
+            </div>
+          </div>
+
+          {showBulkSites ? (
+            <div>
+              <textarea
+                className="form-input"
+                rows={5}
+                value={bulkSitesText}
+                onChange={e => setBulkSitesText(e.target.value)}
+                style={{ fontSize: 12, fontFamily: 'monospace' }}
+                placeholder={"One site per line:\nRajampet (Kamareddy) | | Rajampet Mandal, Kamareddy District, Telangana, 503102\nShankapoor (Medak) | 36AAHCP3160C1ZQ | Shankapoor Village, Medak, 502248"}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Format: <code>Site Name | GSTIN (optional) | Full Billing Address</code>
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={() => {
+                      const parsed = bulkSitesText.split('\n').map(parseSiteLine).filter(Boolean);
+                      if (!parsed.length) { toast('No valid site lines found', 'warning'); return; }
+                      setForm(prev => {
+                        const existing = new Set((prev.sites || []).map(s => String(s?.name || '').trim().toLowerCase()).filter(Boolean));
+                        const merged = [...(prev.sites || []).filter(s => s?.name), ...parsed.filter(s => !existing.has(s.name.toLowerCase()))];
+                        return { ...prev, sites: merged, site: merged[0]?.name || prev.site };
+                      });
+                      setShowBulkSites(false);
+                      toast(`Appended up to ${parsed.length} site(s)`, 'success');
+                    }}
+                  >
+                    Append
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    onClick={() => {
+                      const parsed = bulkSitesText.split('\n').map(parseSiteLine).filter(Boolean);
+                      if (!parsed.length) { toast('No valid site lines found', 'warning'); return; }
+                      setForm(prev => ({ ...prev, sites: parsed, site: parsed[0]?.name || prev.site }));
+                      setShowBulkSites(false);
+                      toast(`Loaded ${parsed.length} site(s)`, 'success');
+                    }}
+                  >
+                    Replace all
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div style={{ maxHeight: 230, overflowY: 'auto', display: 'grid', gap: 6, paddingRight: 2 }}>
+              {(form.sites || []).length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 2px' }}>No sites added — click "+ Add site" or "Bulk paste".</div>
+              )}
+              {(form.sites || []).map((s, idx) => {
+                const sq = siteSearch.trim().toLowerCase();
+                if (sq && ![s?.name, s?.gstin, s?.address].some(v => String(v || '').toLowerCase().includes(sq))) return null;
+                return (
+                  <div key={idx} style={{ display: 'grid', gridTemplateColumns: 'minmax(115px, 1.1fr) minmax(130px, 1.1fr) minmax(170px, 2fr) 28px', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      style={{ height: 30, fontSize: 12, padding: '3px 8px' }}
+                      placeholder="Site name *"
+                      value={s?.name || ''}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setForm(prev => {
+                          const next = [...(prev.sites || [])];
+                          next[idx] = { ...(next[idx] || { gstin: '', address: '' }), name: val };
+                          return { ...prev, sites: next, site: idx === 0 ? val : prev.site };
+                        });
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="form-input"
+                      style={{ height: 30, fontSize: 12, padding: '3px 8px', textTransform: 'uppercase' }}
+                      placeholder="GSTIN (blank = main)"
+                      value={s?.gstin || ''}
+                      onChange={e => {
+                        const val = e.target.value.toUpperCase();
+                        setForm(prev => {
+                          const next = [...(prev.sites || [])];
+                          next[idx] = { ...(next[idx] || { name: '', address: '' }), gstin: val };
+                          return { ...prev, sites: next };
+                        });
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="form-input"
+                      style={{ height: 30, fontSize: 12, padding: '3px 8px' }}
+                      placeholder="Full billing address (prints on invoice)"
+                      value={s?.address || ''}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setForm(prev => {
+                          const next = [...(prev.sites || [])];
+                          next[idx] = { ...(next[idx] || { name: '', gstin: '' }), address: val };
+                          return { ...prev, sites: next };
+                        });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Remove site"
+                      style={{ width: 28, height: 28, padding: 0, color: '#dc2626' }}
+                      onClick={() => {
+                        setForm(prev => {
+                          const next = (prev.sites || []).filter((_, i) => i !== idx);
+                          return { ...prev, sites: next, site: next[0]?.name || '' };
+                        });
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Row 2: Address full */}

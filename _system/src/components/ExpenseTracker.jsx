@@ -51,11 +51,18 @@ export default function ExpenseTracker() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [woFilter, setWoFilter] = useState('');
-  const [fyFilter, setFyFilter] = useState('');
+  const [fyFilter, setFyFilter] = useState(() => getFYOptions()[0]?.value || '');
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ ...emptyForm });
-  const [masterCats, setMasterCats] = useState([]);
+  const [masterCats] = useState(() => {
+    try {
+      const cats = getExpenseCategories();
+      return Array.isArray(cats) ? cats : [];
+    } catch {
+      return [];
+    }
+  });
   const [woList, setWoList] = useState([]);
   const [billList, setBillList] = useState([]);
 
@@ -69,10 +76,6 @@ export default function ExpenseTracker() {
     getAllClients().then(all => {
       setExpenseVendors((all || []).filter(c => c.isVendor || c.type === 'vendor' || c.partyType === 'vendor'));
     }).catch(() => {});
-    try { 
-      const cats = getExpenseCategories();
-      setMasterCats(Array.isArray(cats) ? cats : []);
-    } catch { /* ignore */ }
   }, []);
 
   const fyOptions = getFYOptions();
@@ -101,7 +104,6 @@ export default function ExpenseTracker() {
   };
 
   useEffect(() => {
-    if (fyOptions[0]) setFyFilter(fyOptions[0].value);
     loadExpenses();
   }, []);
 

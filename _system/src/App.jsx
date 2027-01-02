@@ -365,7 +365,11 @@ function App() {
 
   // 1. Wizard & Core Settings State
   const [showWizard, setShowWizard] = useState(() => {
-    try { return !getPrintSettings().onboardingComplete; } catch { return false; }
+    try {
+      const raw = localStorage.getItem('gst_printSettings');
+      if (!raw) return false;
+      return !JSON.parse(raw).onboardingComplete;
+    } catch { return false; }
   });
   const [darkMode, setDarkMode] = useState(() => {
     return localStorage.getItem('freegstbill_theme') === 'dark';
@@ -913,6 +917,16 @@ function App() {
   }, [appLockEnabled]);
 
   useEffect(() => {
+    const onHydrated = (e) => {
+      const ps = e?.detail;
+      if (ps && ps.onboardingComplete === true) setShowWizard(false);
+      else if (ps && ps.onboardingComplete === false) setShowWizard(true);
+    };
+    window.addEventListener('sd-print-settings-hydrated', onHydrated);
+    return () => window.removeEventListener('sd-print-settings-hydrated', onHydrated);
+  }, []);
+
+  useEffect(() => {
     hydratePrintSettingsFromServer().catch(() => {});
     hydrateChartPrefsFromServer().catch(() => {});
     try { loadMasterDataFromServer && loadMasterDataFromServer(); } catch (e) { }
@@ -973,7 +987,30 @@ function App() {
         const lowStock = stockAlertCfg?.enabled === false
           ? []
           : products.filter(p => !isServiceProduct(p) && (p.stock ?? 999) <= stockThreshold);
-        const filings = getUpcomingFilings().filter(f => f.daysAway <= 5);
+        const isGstFilingMarkedFiled = (f) => {
+          if (!f?.label || !f?.dueDate) return false;
+          const isGstr1 = /GSTR-1/i.test(f.label);
+          const isGstr3b = /GSTR-3B/i.test(f.label);
+          if (!isGstr1 && !isGstr3b) return false;
+          try {
+            const gstinKey = profile?.gstin
+              ? `gst_filing_status_${String(profile.gstin).trim().toUpperCase()}`
+              : 'gst_filing_status';
+            const raw = localStorage.getItem(gstinKey) || localStorage.getItem('gst_filing_status');
+            if (!raw) return false;
+            const statusMap = JSON.parse(raw) || {};
+            const d = new Date(f.dueDate + 'T00:00:00');
+            if (Number.isNaN(d.getTime())) return false;
+            const retMonth = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+            const pKey = `${retMonth.getMonth()}_${retMonth.getFullYear()}`;
+            const entry = statusMap[pKey];
+            if (!entry) return false;
+            return isGstr1 ? !!entry.gstr1 : !!entry.gstr3b;
+          } catch {
+            return false;
+          }
+        };
+        const filings = getUpcomingFilings().filter(f => f.daysAway >= 0 && f.daysAway <= 5 && !isGstFilingMarkedFiled(f));
         
         let autoFire = null;
         try {
@@ -995,7 +1032,7 @@ function App() {
     compute();
     const interval = setInterval(compute, 10 * 60 * 1000);
     return () => { cancelled = true; clearInterval(interval); };
-  }, [currentView]);
+  }, [currentView, profile?.gstin]);
 
   useEffect(() => {
     try {
@@ -1858,7 +1895,7 @@ function App() {
                   <button type="button" className="notice notice-info" onClick={() => { setShowNotifs(false); setCurrentView('filing'); }} style={{ cursor: 'pointer', border: 'none', textAlign: 'left' }}>
                     <span className="notice-icon">📋</span>
                     <div style={{ flex: 1 }}>
-                      <strong>{notifications.filings.length} GST filing{notifications.filings.length !== 1 ? 's' : ''} due in next 10 days</strong>
+                      <strong>{notifications.filings.length} GST filing{notifications.filings.length !== 1 ? 's' : ''} due in next 5 days</strong>
                     </div>
                   </button>
                 )}

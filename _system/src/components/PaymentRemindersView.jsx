@@ -1,12 +1,25 @@
-import { sendMailSmart, loadEmailTemplates, resolveEmailTemplate } from '../utils/openMail';
+import { sendMailSmart } from '../utils/openMail';
 import { toast } from './Toast';
 import { useState, useEffect, useMemo } from 'react';
 import { Bell, RefreshCw, Mail, MessageCircle, ExternalLink, IndianRupee } from 'lucide-react';
-import { getAllBills } from '../store';
-import { formatCurrency } from '../utils';
+import { getAllBills, getAllClients, getProfile } from '../store';
+import { formatCurrency, INVOICE_TYPES } from '../utils';
 import { isReceivableDocument, isCancelled, isConverted, normalizeInvoiceType } from '../utils/revenueFilter';
-import { buildWhatsAppDueReminderText } from '../utils/paymentShare';
 import { sharePdfOnWhatsApp, buildBillPdfBlob } from '../utils/whatsappPdfShare';
+import ShareDocumentModal from './ShareDocumentModal';
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const s = String(reader.result || '');
+      const idx = s.indexOf(',');
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Could not read PDF blob'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 function daysOverdue(dueOrInv) {
   if (!dueOrInv) return 0;
@@ -29,6 +42,9 @@ const chipBase = {
 
 export default function PaymentRemindersView({ onOpenInvoice }) {
   const [bills, setBills] = useState([]);
+  const [clients, setClients] = useState([]);
+  const [profile, setProfile] = useState(null);
+  const [shareModal, setShareModal] = useState(null); // { bill, channel, template }
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
   const [bucket, setBucket] = useState('all'); // all | 1-30 | 31-60 | 60+
@@ -53,8 +69,14 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
   const load = async () => {
     setLoading(true);
     try {
-      const all = await getAllBills();
+      const [all, cls, prof] = await Promise.all([
+        getAllBills(),
+        getAllClients().catch(() => []),
+        getProfile().catch(() => null),
+      ]);
       setBills(Array.isArray(all) ? all : (all?.items || []));
+      setClients(Array.isArray(cls) ? cls : []);
+      setProfile(prof);
     } catch {
       setBills([]);
     } finally {
@@ -62,7 +84,23 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
     }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      getAllBills(),
+      getAllClients().catch(() => []),
+      getProfile().catch(() => null),
+    ])
+      .then(([all, cls, prof]) => {
+        if (!active) return;
+        setBills(Array.isArray(all) ? all : (all?.items || []));
+        setClients(Array.isArray(cls) ? cls : []);
+        setProfile(prof);
+      })
+      .catch(() => { if (active) setBills([]); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     fetch('/api/meta/reminderSchedule', { credentials: 'same-origin' })
       .then((r) => r.json())
@@ -131,84 +169,79 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
     };
   }, [bills]);
 
-  const openEmail = async (b) => {
-    const email = (b.data?.client?.email || b.clientEmail || '').trim();
-    if (!email) {
-      toast('No client email on file', 'warning');
-      return;
-    }
-    const companyName = b.data?.profile?.businessName || '';
-    const dueDate = b.dueDate || b.data?.details?.dueDate || b.invoiceDate || '—';
-    const vars = {
-      clientName: b.clientName || 'Customer',
-      invoiceNumber: b.invoiceNumber || '',
-      amount: formatCurrency(b._rem),
-      dueDate,
-      companyName: companyName || 'Our Company',
-      daysOverdue: String(b._days || 0),
-    };
-    const fallbackSubject = `Payment Reminder – Invoice ${vars.invoiceNumber}${companyName ? ` | ${companyName}` : ''}`;
-    const fallbackBody =
-      `Dear ${vars.clientName},\n\n` +
-      `This is a courteous reminder regarding the outstanding payment for invoice ${vars.invoiceNumber}` +
-      `${companyName ? `, issued by ${companyName}` : ''}.\n\n` +
-      `Outstanding Details:\n` +
-      `• Invoice Number: ${vars.invoiceNumber}\n` +
-      `• Outstanding Amount: ${vars.amount}\n` +
-      `• Payment Due Date: ${vars.dueDate}` +
-      `${b._days > 0 ? `\n• Days Overdue: ${b._days} days` : ''}\n\n` +
-      `Kindly arrange payment at the earliest and share the payment reference.\n\n` +
-      `Best regards,\nAccounts Receivable Team` +
-      `${companyName ? `\n${companyName}` : ''}`;
-    const templates = await loadEmailTemplates();
-    const resolved = resolveEmailTemplate(templates, 'reminder', vars, {
-      subject: fallbackSubject,
-      body: fallbackBody,
-    });
-    toast('Sending reminder using your saved template…', 'info', 2000);
-    const result = await sendMailSmart({
-      to: email,
-      subject: resolved.subject,
-      body: resolved.body,
-      businessName: companyName || undefined,
-      useInvoiceTemplate: true,
-      allowGmailFallback: true,
-    });
-    if (result.method === 'smtp' && result.ok) {
-      toast('Reminder sent via SMTP to ' + email, 'success');
-      return;
-    }
-    if (result.via === 'gmail-compose') {
-      toast('SMTP not configured or unavailable — opened Gmail compose with your saved reminder template.', 'info', 7000);
-      return;
-    }
-    const why = result.smtpError || result.error || 'SMTP failed';
-    if (result.popupBlocked) {
-      toast(why + '. Allow pop-ups for Gmail fallback.', 'warning', 8000);
-    } else {
-      toast(why, 'error', 6000);
-    }
+  const getClientEmail = (b) => {
+    const direct = String(b?.data?.client?.email || b?.clientEmail || '').trim();
+    if (direct) return direct;
+    const cName = String(b?.clientName || b?.data?.client?.name || '').trim().toLowerCase();
+    const match = (clients || []).find(c => cName && String(c.name || '').trim().toLowerCase() === cName);
+    return String(match?.email || match?.Email || match?.mail || '').trim();
   };
 
-  const openWhatsApp = async (b) => {
-    const phone = b.data?.client?.phone || b.clientPhone || '';
-    const text = buildWhatsAppDueReminderText({
-      clientName: b.clientName || 'Customer',
-      invoiceNumber: b.invoiceNumber || '',
-      amountText: formatCurrency(b._rem),
-      dueDate: b.dueDate || b.invoiceDate || '—',
-      companyName: b.data?.profile?.businessName || '',
-      upiId: b.data?.profile?.upiId || '',
+  const getClientPhone = (b) => {
+    const direct = String(b?.data?.client?.phone || b?.clientPhone || '').trim();
+    if (direct) return direct;
+    const cName = String(b?.clientName || b?.data?.client?.name || '').trim().toLowerCase();
+    const match = (clients || []).find(c => cName && String(c.name || '').trim().toLowerCase() === cName);
+    return String(match?.phone || match?.mobile || '').trim();
+  };
+
+  const openEmail = (b) => {
+    setShareModal({ bill: b, channel: 'email', template: b._days > 0 ? 'overdue' : 'reminder' });
+  };
+
+  const openWhatsApp = (b) => {
+    setShareModal({ bill: b, channel: 'whatsapp', template: b._days > 0 ? 'overdue' : 'reminder' });
+  };
+
+  const sendShareEmailDirect = async (b, { to, subject, body, attachPdf = true }) => {
+    const companyName = b.data?.profile?.businessName || profile?.businessName || '';
+    let attachments = [];
+    if (attachPdf) {
+      toast('Preparing invoice PDF…', 'info', 2000);
+      try {
+        const blob = await buildBillPdfBlob(b, b.data?.profile || profile || {});
+        if (blob) {
+          const base64 = await blobToBase64(blob);
+          const safeInv = String(b.invoiceNumber || b.id || 'Invoice').replace(/[\\/?%*:|"<>]+/g, '-');
+          attachments = [{ filename: `${safeInv}.pdf`, content: base64, contentType: 'application/pdf' }];
+        }
+      } catch (e) {
+        console.warn('Reminder PDF build failed', e);
+        toast('PDF build failed — sending text only', 'warning');
+      }
+    }
+    const result = await sendMailSmart({
+      to,
+      subject,
+      body,
+      attachments,
+      businessName: companyName || undefined,
+      useInvoiceTemplate: true,
+      allowGmailFallback: false,
     });
-    await sharePdfOnWhatsApp({
-      phone,
-      message: text,
-      title: `Payment Reminder — ${b.invoiceNumber || ''}`,
-      filename: `${b.invoiceNumber || 'Invoice'}.pdf`,
-      getPdfBlob: () => buildBillPdfBlob(b, b.data?.profile || {}),
-      toast,
-      requirePhone: true,
-    });
+    if ((result.method === 'smtp' || result.via === 'smtp') && result.ok) {
+      toast(`Reminder sent via SMTP to ${to}`, 'success');
+      return;
+    }
+    const why = result.smtpError || result.error || 'SMTP not configured';
+    toast(`${why}. Configure SMTP in Settings → Mail to send directly, or use "Copy text" in this window.`, 'warning', 8000);
+  };
+
+  const downloadReminderPdf = async (b) => {
+    try {
+      const blob = await buildBillPdfBlob(b, b.data?.profile || profile || {});
+      if (!blob) throw new Error('PDF could not be generated');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${String(b.invoiceNumber || b.id || 'Invoice').replace(/[\\/?%*:|"<>]+/g, '-')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      toast(e?.message || 'PDF download failed', 'error');
+    }
   };
 
   const openInv = (b) => {
@@ -362,6 +395,48 @@ export default function PaymentRemindersView({ onOpenInvoice }) {
           ))}
         </div>
       )}
+      {shareModal?.bill && (() => {
+        const b = shareModal.bill;
+        const paidVal = Number(b.paidAmount) || 0;
+        const totalVal = Number(b.totalAmount ?? b.data?.totals?.total ?? b.data?.totals?.grandTotal ?? 0) || 0;
+        const upi = b.data?.invoiceOptions?.paymentAccountSnapshot?.upiId
+          || b.data?.profile?.upiId
+          || profile?.upiId
+          || (Array.isArray(profile?.paymentAccounts) ? (profile.paymentAccounts.find(a => a?.upiId)?.upiId || '') : '');
+        return (
+          <ShareDocumentModal
+            open={!!shareModal}
+            onClose={() => setShareModal(null)}
+            initialChannel={shareModal.channel || 'email'}
+            initialTemplate={shareModal.template}
+            docLabel={INVOICE_TYPES[b.invoiceType || b.data?.invoiceType]?.label || 'Invoice'}
+            docNumber={b.invoiceNumber || ''}
+            docDate={b.invoiceDate || b.data?.details?.invoiceDate || ''}
+            dueDate={b.data?.details?.dueDate || b.dueDate || ''}
+            clientName={b.clientName || b.data?.client?.name || ''}
+            clientPhone={getClientPhone(b)}
+            clientEmail={getClientEmail(b)}
+            businessName={b.data?.profile?.businessName || profile?.businessName || ''}
+            currency={b.currency || b.data?.invoiceOptions?.currency || 'INR'}
+            totalAmount={totalVal}
+            paidAmount={paidVal}
+            upiId={upi}
+            onSendWhatsApp={async ({ phone, message, attachPdf }) => {
+              await sharePdfOnWhatsApp({
+                phone,
+                message,
+                title: `Payment Reminder — ${b.invoiceNumber || ''}`,
+                filename: `${b.invoiceNumber || 'Invoice'}.pdf`,
+                getPdfBlob: attachPdf ? () => buildBillPdfBlob(b, b.data?.profile || profile || {}) : undefined,
+                toast,
+                requirePhone: true,
+              });
+            }}
+            onSendEmail={(opts) => sendShareEmailDirect(b, opts)}
+            onDownloadPdf={() => downloadReminderPdf(b)}
+          />
+        );
+      })()}
     </div>
   );
 }

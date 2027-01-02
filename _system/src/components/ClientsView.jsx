@@ -1038,6 +1038,15 @@ Regards`;
                         {stats.count} invoice{stats.count !== 1 ? 's' : ''}
                         {savedClient?.state ? ` | ${savedClient.state}` : ''}
                         {savedClient?.gstin ? ` | ${savedClient.gstin}` : ''}
+                        {Array.isArray(savedClient?.sites) && savedClient.sites.filter(s => (typeof s === 'object' ? s?.name : s)).length > 1 && (
+                          <span style={{
+                            marginLeft: 8, padding: '1px 7px', borderRadius: 999,
+                            fontSize: 10.5, fontWeight: 700,
+                            background: 'rgba(37,99,235,0.1)', color: '#2563eb',
+                          }}>
+                            {savedClient.sites.filter(s => (typeof s === 'object' ? s?.name : s)).length} sites
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>

@@ -1069,7 +1069,7 @@ export async function buildVectorInvoicePdf({
     const stampIst = formatStampIst();
     const locStr = [profile.city, profile.state, profile.country || 'India'].filter(Boolean).join(', ');
 
-    const sigImg = profile?.signature || ps.signatureImage;
+    const sigImg = resolveSignatureImage(profile, ps);
     const stampImg = resolveStampImage(profile, ps);
     // Place round seal cleanly beside the signature (no overlapping white box cutting off the seal!)
     const sigBoxH = 17.5;
@@ -1081,7 +1081,7 @@ export async function buildVectorInvoicePdf({
     }
     if (stampImg && String(stampImg).startsWith('data:image/')) {
       try {
-        // Place round seal subtly behind the signature/company name (like stamped first, signed across)
+        // Place round seal clearly behind the signature (stamped first, signed across)
         const sMax = Math.min(25, Math.max(19, (Number(profile?.stampHeight) || 58) * 0.36));
         const sFit = fitImageBox(stampImg, sMax, sMax);
         const sX = isRight ? (ax - 30 - sFit.w * 0.5 + 14) : (ax + 12);
@@ -1089,7 +1089,7 @@ export async function buildVectorInvoicePdf({
         const canGs = typeof doc.saveGraphicsState === 'function' && typeof doc.GState === 'function';
         if (canGs) {
           doc.saveGraphicsState();
-          doc.setGState(new doc.GState({ opacity: 0.30 }));
+          doc.setGState(new doc.GState({ opacity: 0.62 }));
           doc.addImage(stampImg, sFit.fmt, sX, sY, sFit.w, sFit.h, undefined, 'FAST', 4);
           doc.restoreGraphicsState();
         } else {
@@ -2514,16 +2514,15 @@ export async function buildVectorInvoicePdf({
 export function resolveSignatureImage(profile, printSettings) {
   const ps = printSettings || {};
   const cands = [
+    ps.signatureImage,
+    ps.signature,
     profile?.signature,
     profile?.signatureImage,
     profile?.digitalSignature,
-    ps.signatureImage,
-    ps.signature,
-  ];
-  for (const c of cands) {
-    if (typeof c === 'string' && c.startsWith('data:image/')) return c;
-  }
-  return '';
+  ].filter(c => typeof c === 'string' && c.startsWith('data:image/'));
+  // Always prefer transparent PNG over opaque white-background JPEG so the signature never paints white stripes over the round seal
+  const png = cands.find(c => /^data:image\/png/i.test(c));
+  return png || cands[0] || '';
 }
 
 export function resolveStampImage(profile, printSettings) {
@@ -3014,7 +3013,7 @@ export function drawUniversalSignatureBox(doc, {
     const stampSrc = resolveStampImage(profile, cfg);
     if (stampSrc) {
       try {
-        // Place round seal subtly behind the signature/company name (stamped first, signed across)
+        // Place round seal clearly behind the signature (stamped first, signed across)
         const sMax = Math.min(25, Math.max(19, (Number(profile?.stampHeight) || 58) * 0.36));
         const fit = fitPdfImage(doc, stampSrc, sMax, sMax);
         const sx = Math.max(stampLeftMinX, rightX - 30 - fit.w * 0.5 + 14);
@@ -3022,7 +3021,7 @@ export function drawUniversalSignatureBox(doc, {
         const canGs = typeof doc.saveGraphicsState === 'function' && typeof doc.GState === 'function';
         if (canGs) {
           doc.saveGraphicsState();
-          doc.setGState(new doc.GState({ opacity: 0.30 }));
+          doc.setGState(new doc.GState({ opacity: 0.62 }));
           doc.addImage(stampSrc, fit.fmt, sx, sy, fit.w, fit.h, undefined, 'FAST', 4);
           doc.restoreGraphicsState();
         } else {

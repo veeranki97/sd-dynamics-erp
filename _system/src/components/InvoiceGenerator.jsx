@@ -4808,8 +4808,34 @@ const printInvoiceViaIframe = async () => {
                 <select className="form-input" value={siteToLabel(client.site) || siteToLabel(details.site) || ''}
                   onChange={e => {
                     const site = e.target.value;
-                    setClient(prev => ({ ...prev, site }));
+                    const master = clientOnlyList.find(c =>
+                      (c.name || '').trim().toLowerCase() === (client.name || '').trim().toLowerCase()
+                    );
+                    const rawSites = Array.isArray(master?.sites) && master.sites.length
+                      ? master.sites
+                      : (Array.isArray(client.sites) ? client.sites : []);
+                    const matched = rawSites.find(s =>
+                      s && typeof s === 'object' && siteToLabel(s).toLowerCase() === site.toLowerCase()
+                    );
+                    setClient(prev => {
+                      const next = { ...prev, site };
+                      if (matched?.address) {
+                        next.address = matched.address;
+                        // Avoid printing the main client's old city/pin below a full site address that already includes a PIN
+                        if (/\b\d{6}\b/.test(matched.address)) {
+                          next.city = '';
+                          next.pin = '';
+                        }
+                      }
+                      if (matched?.gstin) {
+                        next.gstin = String(matched.gstin).trim().toUpperCase();
+                      }
+                      return next;
+                    });
                     setDetails(prev => ({ ...prev, site }));
+                    if (matched?.address) {
+                      toast(`Billing address updated for site "${site}"`, 'info', 2500);
+                    }
                   }}>
                   {clientSites.map(s => {
                     const lab = siteToLabel(s);

@@ -194,6 +194,7 @@ function dedupeRows(rows) {
 function csvCell(value) {
   let text = String(value ?? '');
   // Prevent spreadsheet formula execution in exported text cells.
+  // eslint-disable-next-line no-control-regex
   if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = `'${text}`;
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
@@ -248,7 +249,34 @@ export default function ActivityLogView() {
     }
   }, [showSystemLogs]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    const qs = showSystemLogs ? '?limit=250' : '?limit=200&excludeSystem=1';
+    fetch('/api/activity-logs' + qs)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`Unable to load activity logs (HTTP ${res.status})`);
+        const data = await res.json();
+        if (!Array.isArray(data)) throw new Error('Activity log response was not in the expected format');
+        return data;
+      })
+      .then((data) => {
+        if (active) {
+          setRows(data);
+          setLoadError('');
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        const message = error?.message || 'Could not load activity logs';
+        setLoadError(message);
+        toast(message, 'error');
+        setRows([]);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [showSystemLogs]);
 
   const uniqueUsers = useMemo(() => [...new Set(rows.map(row => row.user).filter(user => user && user !== 'local' && user !== 'server'))].sort((a, b) => String(a).localeCompare(String(b))), [rows]);
 
@@ -326,7 +354,11 @@ export default function ActivityLogView() {
         <button
           type="button"
           className={`btn ${showSystemLogs ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setShowSystemLogs(v => !v)}
+          onClick={() => {
+            setLoading(true);
+            setLoadError('');
+            setShowSystemLogs(v => !v);
+          }}
           title="Toggle login, session & system ping entries"
         >
           {showSystemLogs ? 'Showing login/system' : 'Business only'}
