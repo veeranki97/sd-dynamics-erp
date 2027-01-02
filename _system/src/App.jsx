@@ -920,7 +920,6 @@ function App() {
     const onHydrated = (e) => {
       const ps = e?.detail;
       if (ps && ps.onboardingComplete === true) setShowWizard(false);
-      else if (ps && ps.onboardingComplete === false) setShowWizard(true);
     };
     window.addEventListener('sd-print-settings-hydrated', onHydrated);
     return () => window.removeEventListener('sd-print-settings-hydrated', onHydrated);
